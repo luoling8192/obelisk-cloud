@@ -82,7 +82,9 @@ mkdir -p "$WORK/bin" && ln -s "$OBELISK" "$WORK/bin/obelisk"
 obc desktop hook install --path "$WORK/bin/obelisk"
 transcript laptop /work/alpha "$(node -e 'console.log(crypto.randomUUID())')" "heronlatch$RUN"
 obc laptop sync
-sleep 16 # the hook skips a download when one ran in the last 15 seconds
+# Obelisk reuses its index for 30 seconds after a build, and the hook skips a
+# download when one ran in the last 15 seconds; wait out both.
+sleep 31
 OBELISK="$WORK/bin/obelisk" expect_hit desktop "heronlatch$RUN" "a search through the hook finds history uploaded a moment ago"
 [ "$FAILED" = 0 ] || { echo "--- hook log"; cat "$WORK/desktop/.obelisk/cloud/hook.log" || true; cat "$WORK/bin/obelisk"; obc desktop status; }
 obc desktop hook uninstall
