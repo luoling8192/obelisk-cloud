@@ -84,6 +84,7 @@ transcript laptop /work/alpha "$(node -e 'console.log(crypto.randomUUID())')" "h
 obc laptop sync
 sleep 16 # the hook skips a download when one ran in the last 15 seconds
 OBELISK="$WORK/bin/obelisk" expect_hit desktop "heronlatch$RUN" "a search through the hook finds history uploaded a moment ago"
+[ "$FAILED" = 0 ] || { echo "--- hook log"; cat "$WORK/desktop/.obelisk/cloud/hook.log" || true; cat "$WORK/bin/obelisk"; obc desktop status; }
 obc desktop hook uninstall
 [ -L "$WORK/bin/obelisk" ] && echo "PASS  uninstalling the hook restores the original command" || { echo "FAIL  hook uninstall"; FAILED=1; }
 

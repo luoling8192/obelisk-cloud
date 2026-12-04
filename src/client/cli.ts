@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
-import { realpathSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { appendFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { createApi, login, register } from './api.ts';
@@ -52,6 +52,15 @@ const text = (flags: Record<string, string | true>, name: string): string => {
   if (typeof value !== 'string') throw new Error(`--${name} <value> is required`);
   return value;
 };
+
+/** The hook runs with its output discarded, so it leaves one line per run here. */
+function logHook(cloudHome: string, message: string): void {
+  const path = join(cloudHome, 'hook.log');
+  try {
+    if ((statSync(path, { throwIfNoEntry: false })?.size ?? 0) > 256 * 1024) writeFileSync(path, '');
+    appendFileSync(path, `${new Date().toISOString()} ${message}\n`);
+  } catch { /* a log must not break a search */ }
+}
 
 const megabytes = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 
@@ -122,7 +131,16 @@ async function main(): Promise<void> {
     }
     case 'sync': {
       const quick = flags['quick'] === true;
-      const result = await runSync(ctx, { quick });
+      let result;
+      try {
+        result = await runSync(ctx, { quick });
+      } catch (error) {
+        if (quick) logHook(ctx.cloudHome, `failed: ${error instanceof Error ? error.message : String(error)}`);
+        throw error;
+      }
+      if (quick) {
+        logHook(ctx.cloudHome, result.skipped ?? `downloaded ${result.pulled?.chunks ?? 0} chunks${result.pulled?.complete === false ? ' (ran out of time)' : ''}`);
+      }
       if (flags['background'] === true && !result.skipped) {
         // The full sync, uploads included, must not hold up the caller.
         spawn(process.execPath, [fileURLToPath(import.meta.url), 'sync'], { detached: true, stdio: 'ignore' }).unref();
