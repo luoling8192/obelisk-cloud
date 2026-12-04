@@ -48,7 +48,7 @@ A team sees only the sessions recorded in shared project directories (and below 
 
 Mirrors live under `~/.obelisk/cloud/mirror/<space>/<user>@<machine>-<id>/`, for example `mirror/team-core-1a2b3c4d/alice@laptop-5e6f7a8b/claude/`. Obelisk reports that path for each mirrored session, which tells you whose history it is.
 
-Obelisk reuses its index for 30 seconds after a build. A plain `obelisk --search` inside that window does not see history that arrived a moment ago; the skill's `--query` and `--search --nonce` calls refresh first.
+Obelisk reuses its index for 30 seconds after a build. A search inside that window can miss history that arrived a moment ago, the same as for a local session that was just written.
 
 ## Run the server
 
