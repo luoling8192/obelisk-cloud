@@ -37,11 +37,13 @@ transcript() { # home cwd session keyword
   ' "$2" "$3" "$4" > "$dir/$3.jsonl"
 }
 
+# The output is captured first: piping into `grep -q` under pipefail fails when grep exits before the writer.
+found() { local home=$1 out; out=$(search "$home" "$2" --limit 5); case "$out" in *"$2"*) return 0 ;; *) return 1 ;; esac; }
 expect_hit() { # home keyword description
-  if search "$1" "$2" --limit 5 | grep -q "$2"; then echo "PASS  $3"; else echo "FAIL  $3"; FAILED=1; fi
+  if found "$1" "$2"; then echo "PASS  $3"; else echo "FAIL  $3"; FAILED=1; fi
 }
 expect_miss() {
-  if search "$1" "$2" --limit 5 | grep -q "$2"; then echo "FAIL  $3"; FAILED=1; else echo "PASS  $3"; fi
+  if found "$1" "$2"; then echo "FAIL  $3"; FAILED=1; else echo "PASS  $3"; fi
 }
 FAILED=0
 
@@ -75,20 +77,13 @@ expect_miss bob     "narwhalgate$RUN" "a teammate does not find another unshared
 expect_hit  laptop  "ocelotforge$RUN" "the owner finds the teammate's shared project"
 expect_hit  bob     "ocelotforge$RUN" "a machine still finds its own history"
 
-echo "--- where a mirrored session says it came from"
-search bob "zebrafinch$RUN" --limit 1 | grep -o '"jsonl_path": *"[^"]*"' | head -1 || true
-
 echo "--- the obelisk hook syncs before a search"
 mkdir -p "$WORK/bin" && ln -s "$OBELISK" "$WORK/bin/obelisk"
 obc desktop hook install --path "$WORK/bin/obelisk"
 transcript laptop /work/alpha "$(node -e 'console.log(crypto.randomUUID())')" "heronlatch$RUN"
 obc laptop sync
 sleep 16 # the hook skips a download when one ran in the last 15 seconds
-if HOME="$WORK/desktop" OBELISK_HOME="$WORK/desktop/.obelisk" "$WORK/bin/obelisk" --search "heronlatch$RUN" --limit 5 | grep -q "heronlatch$RUN"; then
-  echo "PASS  a search through the hook finds history uploaded a moment ago"
-else
-  echo "FAIL  a search through the hook finds history uploaded a moment ago"; FAILED=1
-fi
+OBELISK="$WORK/bin/obelisk" expect_hit desktop "heronlatch$RUN" "a search through the hook finds history uploaded a moment ago"
 obc desktop hook uninstall
 [ -L "$WORK/bin/obelisk" ] && echo "PASS  uninstalling the hook restores the original command" || { echo "FAIL  hook uninstall"; FAILED=1; }
 
