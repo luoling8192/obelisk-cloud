@@ -4,7 +4,7 @@ Sync coding-agent session history across your machines and share it with a team,
 
 Each machine uploads its Claude Code and Codex transcripts to a small server. Every other machine that may read them downloads them into a local mirror directory and lists that directory in Obelisk's settings. Search, browsing, and the agent skill stay local and unchanged: Obelisk simply sees more history.
 
-This is a demo. Transcripts are stored on the server **unencrypted**; run the server yourself and read [Security](#security) first.
+Transcripts and file paths are encrypted on your machine before upload. The server stores ciphertext and never holds a key; see [Security](#security) for what it can still see.
 
 ## Requirements
 
@@ -22,7 +22,7 @@ obc register --server https://your-server --name you --secret <registration secr
 obc sync                         # uploads this machine's history
 
 # every other machine of yours
-obc login-code                   # on a machine that is signed in; prints a code
+obc login-code                   # on a machine that is signed in; prints a code that carries your key
 obc login --server https://your-server --code <code>
 obc sync
 
@@ -60,10 +60,21 @@ The server has no dependencies and no build step. `Dockerfile` runs it the same 
 
 ## Security
 
-- The server stores transcripts as they are. Transcripts routinely contain tokens, environment variables, and private code. Whoever runs the server, or reads its volume, can read all of it.
-- Access is by bearer token per machine. A personal space is readable by its owner only; a team space by its members.
-- Removing a share or leaving a project out later does not delete what was already uploaded.
-- The wire format already carries an encryption field and a key id per chunk, so end-to-end encryption can be added without a new protocol. It is not implemented.
+**What is encrypted.** Each chunk of a transcript, and the path of the file it belongs to, is encrypted with AES-256-GCM on the machine that uploads it. A chunk is bound to its space, machine, file, and position, so the server cannot move it elsewhere or alter it without the receiving client rejecting it. The server refuses unencrypted chunks, and clients refuse to accept them.
+
+**Keys.** An account key is made on the first machine of an account and stays on your machines. Your personal space uses a key derived from it. A team has its own random key; each member keeps a copy on the server encrypted under their own account key.
+
+**How keys travel.** `obc login-code` and `obc team invite` print a code in two parts, `CODE-SECRET`. The server checks the first part. The second part decrypts the key and is never sent to the server. Anyone who has the whole code within its lifetime gets the key, so give a login code to your own machine only and send an invite over a channel you trust.
+
+**What the server still sees.** Account, machine, and team names; who is in which team; which provider a file belongs to; how many files each machine has, their sizes, and when they change.
+
+**What this does not cover.**
+
+- Mirrors on each machine are plain files, as the original transcripts are. A machine that is compromised exposes everything it can read. There is no way yet to revoke a machine's token.
+- A person who leaves a team keeps the team key and whatever they downloaded. There is no member removal or key rotation yet.
+- Losing every machine of an account loses its key. The server cannot recover it.
+- `obc purge` deletes what your account uploaded to a space. Copies already mirrored on other machines stay there.
+- The code has had no independent security review.
 
 ## Development
 

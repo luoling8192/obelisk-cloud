@@ -10,6 +10,7 @@ import { keyCheck, newKey, unwrapFromTransfer, wrapForSelf, wrapForTransfer } fr
 import { createApi, login, register } from './api.ts';
 import { defaultContext, loadConfig, loadState, mirrorRoot, requireLogin, saveConfig, saveState } from './context.ts';
 import { accountKeyOf, spaceKeyOf } from './keys.ts';
+import { tryLock } from './lock.ts';
 import type { Config } from './context.ts';
 import { MIN_OBELISK_VERSION, mirrorRoots, obeliskVersion, versionAtLeast } from './obelisk.ts';
 import { installShim, shimInstalled, uninstallShim } from './shim.ts';
@@ -263,10 +264,19 @@ async function main(): Promise<void> {
     case 'purge': {
       requireLogin(config);
       const space = typeof flags['team'] === 'string' ? await findTeam(flags['team']) : { id: config.personalSpaceId, name: 'personal' };
-      const removed = await api().purge(space.id);
-      const state = loadState(ctx);
-      delete state.uploads[space.id];
-      saveState(ctx, state);
+      // A sync that is running would write its own bookkeeping back afterwards and
+      // leave this machine believing that files the server just deleted are uploaded.
+      const release = tryLock(join(ctx.cloudHome, 'sync.lock'));
+      if (!release) throw new Error('a sync is running on this machine; try again in a moment');
+      let removed;
+      try {
+        removed = await api().purge(space.id);
+        const state = loadState(ctx);
+        delete state.uploads[space.id];
+        saveState(ctx, state);
+      } finally {
+        release();
+      }
       console.log(`Deleted ${removed.streams} files (${removed.chunks} chunks) of yours from ${space.name}. The next \`obc sync\` uploads this machine's history again.`);
       return;
     }

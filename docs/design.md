@@ -20,15 +20,16 @@ Continuing a session on another machine is not a goal.
 
 **Which project a transcript belongs to is read from the transcript** (`cwd`), not guessed from directory names. A file whose project is unknown syncs to the owner's machines and is never shared.
 
+**End-to-end encryption.** The server is treated as storage that may be read or tampered with. A space key encrypts chunk bodies (AES-256-GCM, random nonce, compressed first) and, separately, each file's path; the server knows a file only by a keyed hash of its path. The additional data of a chunk is its space, machine, provider, file name hash, generation, offset, length, and codec, so a chunk decrypts only in the place it was written for. Receivers also check that the decrypted path hashes to the file name the server gave and that it stays inside the mirror, because any member of a space can encrypt arbitrary content. Keys are derived or wrapped as follows: the personal space key comes from the account key by HKDF; a team key is random and stored per member, wrapped under that member's account key; login and invite codes carry a 128-bit secret that wraps the key in transit and never reaches the server. Node's built-in crypto provides every primitive, so the client still has no dependencies.
+
 **No daemon.** `obc hook install` replaces the `obelisk` command with a script that downloads for at most 3 seconds, starts an upload in the background, and runs the real Obelisk. `obc watch` exists for machines that should sync without anyone calling Obelisk.
 
 ## Left out of the demo
 
 | Left out | What exists for it |
 | --- | --- |
-| End-to-end encryption | `enc` and `keyId` on every chunk header; clients refuse chunks they cannot decrypt |
 | Object storage | Chunk bodies go through a content-addressed `BlobStore` interface with one filesystem implementation |
-| Deleting uploaded history, leaving a team, revoking a machine | Nothing yet; needs server routes and a tombstone chunk kind |
+| Leaving a team, removing a member, rotating a team key, revoking a machine | Nothing yet. `obc purge` deletes an account's own uploads from a space; mirrors on other machines keep their copies until a tombstone chunk kind exists |
 | Obelisk memories | Not synced; they are local approvals tied to local file paths |
 | Database-backed providers | Need Obelisk to accept several roots for them, or a normalized export |
 | Web viewer, share links | Nothing yet |
@@ -36,4 +37,4 @@ Continuing a session on another machine is not a goal.
 
 ## Measured
 
-One machine with 1.4 GB of Claude Code and Codex transcripts in 568 files, against a server on the same host: first sync 16 s, 414 MB stored (zstd, 4 MB chunks); a sync with nothing new 0.3 s.
+One machine with 1.4 GB of Claude Code and Codex transcripts in 568 files, against a server on the same host: first sync 16 s, 414 MB stored (zstd, 4 MB chunks); a sync with nothing new 0.3 s. Encrypted, from the same machine to the Railway deployment: 1.4 GB in 33 s.
