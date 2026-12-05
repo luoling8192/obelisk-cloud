@@ -2,6 +2,8 @@ import { closeSync, ftruncateSync, mkdirSync, openSync, writeSync } from 'node:f
 import { dirname, join } from 'node:path';
 import { zstdDecompressSync } from 'node:zlib';
 
+import { ENC } from '../protocol/crypto.ts';
+import type { SpaceCipher } from '../protocol/crypto.ts';
 import { isSafeRelativePath } from '../protocol/paths.ts';
 import type { PulledChunkHeader, SpaceInfo } from '../protocol/types.ts';
 import type { Api } from './api.ts';
@@ -17,13 +19,26 @@ const hostDirName = (header: PulledChunkHeader) => `${slug(header.userName)}@${s
 
 class MirrorGap extends Error {}
 
-function apply(root: string, header: PulledChunkHeader, body: Buffer, streams: Record<string, { gen: number; size: number }>): boolean {
-  if ((header.provider !== 'claude' && header.provider !== 'codex') || !isSafeRelativePath(header.path)
+function apply(
+  root: string, spaceId: string, cipher: SpaceCipher, header: PulledChunkHeader, body: Buffer,
+  streams: Record<string, { gen: number; size: number }>,
+): boolean {
+  // The server is not trusted: a chunk that is not encrypted with this space's key could have been put there by anyone.
+  if (header.enc !== ENC || typeof header.meta !== 'string') throw new Error(`chunk ${header.seq} is not end-to-end encrypted; refusing it`);
+  if (header.keyId !== cipher.keyId) throw new Error(`chunk ${header.seq} was encrypted with another key (${String(header.keyId)})`);
+  if ((header.provider !== 'claude' && header.provider !== 'codex') || !/^[0-9a-f]{64}$/.test(header.path)
     || !/^[0-9a-f-]{36}$/.test(header.hostId)) {
-    throw new Error(`refusing a chunk with an unsafe target: ${String(header.provider)}:${String(header.path)}`);
+    throw new Error(`refusing a malformed chunk ${header.seq}`);
   }
-  if (header.enc !== 'none') throw new Error(`chunk ${header.seq} is encrypted with ${header.enc}; this client cannot read it yet`);
-  const raw = header.codec === 'zstd' ? zstdDecompressSync(body) : body;
+  const { path } = cipher.openMeta(header.path, header.meta);
+  if (!isSafeRelativePath(path) || cipher.pathId(header.provider, path) !== header.path) {
+    throw new Error(`refusing chunk ${header.seq}: its file path is unsafe or does not match its name`);
+  }
+  const packed = cipher.openBody({
+    spaceId, hostId: header.hostId, provider: header.provider, pathId: header.path,
+    gen: header.gen, offset: header.offset, rawLen: header.rawLen, codec: header.codec,
+  }, body);
+  const raw = header.codec === 'zstd' ? zstdDecompressSync(packed) : packed;
   if (raw.byteLength !== header.rawLen) throw new Error(`chunk ${header.seq} decoded to ${raw.byteLength} bytes, expected ${header.rawLen}`);
 
   const key = `${header.hostId}|${header.provider}|${header.path}`;
@@ -34,7 +49,7 @@ function apply(root: string, header: PulledChunkHeader, body: Buffer, streams: R
     if (header.offset + header.rawLen <= known.size) return false;
     if (header.offset < known.size) throw new MirrorGap(key);
   }
-  const target = join(root, hostDirName(header), header.provider, header.path);
+  const target = join(root, hostDirName(header), header.provider, path);
   mkdirSync(dirname(target), { recursive: true });
   let fd: number;
   try {
@@ -56,9 +71,13 @@ function apply(root: string, header: PulledChunkHeader, body: Buffer, streams: R
 export interface PullSummary { chunks: number; bytes: number; spaces: number; complete: boolean }
 
 /** Brings other machines' transcripts into the mirror. Stops quietly when `signal` fires; the next run resumes. */
-export async function pullAll(ctx: Context, state: State, api: Api, spaces: SpaceInfo[], signal?: AbortSignal): Promise<PullSummary> {
+export async function pullAll(
+  ctx: Context, state: State, api: Api, spaces: SpaceInfo[], ciphers: ReadonlyMap<string, SpaceCipher>, signal?: AbortSignal,
+): Promise<PullSummary> {
   const summary: PullSummary = { chunks: 0, bytes: 0, spaces: 0, complete: true };
   for (const space of spaces) {
+    const cipher = ciphers.get(space.id);
+    if (!cipher) continue;
     const dir = spaceDirName(space);
     let pulled = state.pulls[space.id] ??= { cursor: 0, dir, streams: {} };
     pulled.dir = dir;
@@ -75,7 +94,7 @@ export async function pullAll(ctx: Context, state: State, api: Api, spaces: Spac
       }
       try {
         for (const { header, body } of page.chunks) {
-          if (apply(root, header, body, pulled.streams)) {
+          if (apply(root, space.id, cipher, header, body, pulled.streams)) {
             summary.chunks += 1;
             summary.bytes += header.rawLen;
             touched = true;

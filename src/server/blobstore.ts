@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 /** Where chunk bodies live. Content-addressed, so an object store can replace it. */
 export interface BlobStore {
   put(body: Uint8Array): string;
   get(key: string): Buffer;
+  delete(key: string): void;
 }
 
 export function createFsBlobStore(rootDir: string): BlobStore {
@@ -24,6 +25,10 @@ export function createFsBlobStore(rootDir: string): BlobStore {
     get(key) {
       if (!/^[0-9a-f]{64}$/.test(key)) throw new Error('invalid blob key');
       return readFileSync(pathFor(key));
+    },
+    delete(key) {
+      if (!/^[0-9a-f]{64}$/.test(key)) throw new Error('invalid blob key');
+      rmSync(pathFor(key), { force: true });
     },
   };
 }

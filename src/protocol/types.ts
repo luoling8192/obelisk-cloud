@@ -1,6 +1,6 @@
 // Wire contract shared by the server and the sync client.
 
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
 
 /** Providers whose transcripts are plain files under one root directory. */
 export type ProviderId = 'claude' | 'codex';
@@ -15,18 +15,22 @@ export type ProviderId = 'claude' | 'codex';
 export interface ChunkHeader {
   v: number;
   provider: ProviderId;
-  /** Path relative to the provider root, with forward slashes. */
+  /**
+   * Encrypted chunks: an opaque 64-hex name of the file (keyed hash of its path).
+   * Unencrypted chunks: the path relative to the provider root, forward slashes.
+   */
   path: string;
   gen: number;
   offset: number;
+  /** Bytes of the file this chunk covers, before compression and encryption. */
   rawLen: number;
   codec: 'zstd' | 'none';
-  /** `none` until end-to-end encryption lands; `keyId` names the space key. */
-  enc: 'none' | 'xchacha20poly1305';
+  enc: 'none' | 'aes-256-gcm';
+  /** Which space key encrypted the chunk. */
   keyId?: string;
+  /** Encrypted `{ path }`, readable by holders of the space key. */
+  meta?: string;
   blobLen: number;
-  /** Project directory the transcript belongs to, when the client knows it. */
-  project?: string;
 }
 
 /** What the server adds to a chunk when another machine pulls it. */
@@ -47,11 +51,13 @@ export interface SpaceInfo {
   kind: 'personal' | 'team';
   name: string;
   role: 'owner' | 'member';
+  /** Team spaces: the space key, encrypted for the caller's account. */
+  wrappedKey?: string;
   members: { userName: string; role: 'owner' | 'member' }[];
 }
 
 export interface MeResponse {
-  user: { id: string; name: string };
+  user: { id: string; name: string; keyCheck: string | null };
   host: { id: string; name: string };
   spaces: SpaceInfo[];
 }
@@ -60,4 +66,7 @@ export interface AuthResponse {
   token: string;
   user: { id: string; name: string };
   personalSpaceId: string;
+  keyCheck: string | null;
+  /** Login by code: the account key, encrypted under the part of the code the server never saw. */
+  wrappedKey?: string;
 }

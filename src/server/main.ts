@@ -12,7 +12,10 @@ const registrationSecret = process.env['OBC_REGISTRATION_SECRET'] || undefined;
 
 mkdirSync(dataDir, { recursive: true });
 const db = openDatabase(join(dataDir, 'cloud.sqlite'));
-const handle = createApp({ db, blobs: createFsBlobStore(join(dataDir, 'blobs')), registrationSecret });
+const handle = createApp({
+  db, blobs: createFsBlobStore(join(dataDir, 'blobs')), registrationSecret,
+  allowPlaintext: process.env['OBC_ALLOW_PLAINTEXT'] === '1',
+});
 
 const server = createServer((req, res) => { void handle(req, res); });
 server.listen(port, '::', () => {

@@ -37,10 +37,20 @@ CREATE INDEX IF NOT EXISTS idx_chunks_space_seq ON chunks(space_id, seq);
 CREATE INDEX IF NOT EXISTS idx_chunks_stream ON chunks(stream_id, gen);
 `;
 
+/** Columns added for end-to-end encryption; a database created before them gains them on open. */
+const ADDED_COLUMNS = [
+  ['users', 'key_check'], ['login_codes', 'wrapped_key'], ['invites', 'wrapped_key'],
+  ['members', 'wrapped_key'], ['chunks', 'meta'],
+] as const;
+
 export function openDatabase(path: string): DatabaseSync {
   const db = new DatabaseSync(path);
   db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
   db.exec(SCHEMA);
+  for (const [table, column] of ADDED_COLUMNS) {
+    const existing = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+    if (!existing.some((row) => row.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT`);
+  }
   return db;
 }
 

@@ -3,6 +3,8 @@ import { closeSync, openSync, readSync, statSync } from 'node:fs';
 import { zstdCompressSync } from 'node:zlib';
 
 import { encodeFrame } from '../protocol/frames.ts';
+import { ENC } from '../protocol/crypto.ts';
+import type { SpaceCipher } from '../protocol/crypto.ts';
 import { PROTOCOL_VERSION } from '../protocol/types.ts';
 import type { ChunkHeader } from '../protocol/types.ts';
 import type { Api } from './api.ts';
@@ -49,17 +51,30 @@ function lineAlignedEnd(file: string, from: number, size: number): number {
   return from;
 }
 
+/** A chunk before encryption: `header.path` is still the real path and `body` the compressed bytes. */
 interface Planned { file: SourceFile; key: string; header: ChunkHeader; body: Buffer; next: UploadState }
 
+/** Encrypts a planned chunk for one space. After this the server sees an opaque file name, sizes, and ciphertext. */
+function sealChunk(item: Planned, cipher: SpaceCipher, spaceId: string, hostId: string): Buffer {
+  const { provider, path, gen, offset, rawLen, codec } = item.header;
+  const pathId = cipher.pathId(provider, path);
+  const body = cipher.sealBody({ spaceId, hostId, provider, pathId, gen, offset, rawLen, codec }, item.body);
+  const header: ChunkHeader = {
+    v: PROTOCOL_VERSION, provider, path: pathId, gen, offset, rawLen, codec,
+    enc: ENC, keyId: cipher.keyId, meta: cipher.sealMeta(pathId, { path }), blobLen: body.byteLength,
+  };
+  return encodeFrame(header, body);
+}
+
 /** Works out which bytes of one file a space still lacks. Updates `entry` when the file was rewritten. */
-function* plan(file: SourceFile, key: string, project: string | null, entry: UploadState | undefined): Generator<Planned> {
+function* plan(file: SourceFile, key: string, entry: UploadState | undefined): Generator<Planned> {
   const chunk = (gen: number, offset: number, raw: Buffer): Pick<Planned, 'header' | 'body'> => {
     const body = zstdCompressSync(raw);
     return {
       body,
       header: {
         v: PROTOCOL_VERSION, provider: file.provider, path: file.path, gen, offset, rawLen: raw.byteLength,
-        codec: 'zstd', enc: 'none', blobLen: body.byteLength, ...(project === null ? {} : { project }),
+        codec: 'zstd', enc: 'none', blobLen: body.byteLength,
       },
     };
   };
@@ -102,7 +117,9 @@ function targetsOf(project: string | null, config: Config & { personalSpaceId: s
   return [...new Set([config.personalSpaceId, ...teams])];
 }
 
-export async function pushAll(ctx: Context, config: Config & { personalSpaceId: string }, state: State, api: Api): Promise<PushSummary> {
+export async function pushAll(
+  ctx: Context, config: Config & { personalSpaceId: string }, state: State, api: Api, ciphers: ReadonlyMap<string, SpaceCipher>,
+): Promise<PushSummary> {
   const summary: PushSummary = { chunks: 0, bytes: 0, files: 0, spaces: 0 };
   const touchedFiles = new Set<string>();
   const touchedSpaces = new Set<string>();
@@ -110,18 +127,21 @@ export async function pushAll(ctx: Context, config: Config & { personalSpaceId: 
   for (let pass = 0; pass < MAX_PASSES; pass++) {
     const sources = scanSources(ctx);
     const byKey = new Map(sources.map((file) => [`${file.provider}:${file.path}`, file]));
-    const perSpace = new Map<string, { file: SourceFile; key: string; project: string | null }[]>();
+    const perSpace = new Map<string, { file: SourceFile; key: string }[]>();
     for (const [key, file] of byKey) {
       const project = projectOf(file, state, byKey);
       for (const spaceId of targetsOf(project, config)) {
         let list = perSpace.get(spaceId);
         if (!list) perSpace.set(spaceId, list = []);
-        list.push({ file, key, project });
+        list.push({ file, key });
       }
     }
 
     let retry = false;
     for (const [spaceId, items] of perSpace) {
+      // Without the space's key nothing can be uploaded to it; the caller has already reported that.
+      const cipher = ciphers.get(spaceId);
+      if (!cipher) continue;
       const uploads = state.uploads[spaceId] ??= {};
       let batch: Planned[] = [];
       let batchBytes = 0;
@@ -130,7 +150,7 @@ export async function pushAll(ctx: Context, config: Config & { personalSpaceId: 
         const sent = batch;
         batch = [];
         batchBytes = 0;
-        const results = await api.push(spaceId, Buffer.concat(sent.map((item) => encodeFrame(item.header, item.body))));
+        const results = await api.push(spaceId, Buffer.concat(sent.map((item) => sealChunk(item, cipher, spaceId, config.hostId))));
         const failed = new Set<string>();
         for (const [index, item] of sent.entries()) {
           const result = results[index];
@@ -164,13 +184,13 @@ export async function pushAll(ctx: Context, config: Config & { personalSpaceId: 
         saveState(ctx, state);
       };
 
-      for (const { file, key, project } of items) {
+      for (const { file, key } of items) {
         let fresh: SourceFile;
         try {
           const stat = statSync(file.absolute);
           fresh = { ...file, size: stat.size, mtimeMs: stat.mtimeMs };
         } catch { continue; }
-        for (const planned of plan(fresh, key, project, uploads[key])) {
+        for (const planned of plan(fresh, key, uploads[key])) {
           batch.push(planned);
           batchBytes += planned.body.byteLength;
           if (batchBytes >= BATCH_BYTES || batch.length >= BATCH_FRAMES) await flush();

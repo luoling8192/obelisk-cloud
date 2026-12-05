@@ -14,6 +14,8 @@ export interface Config {
   hostId: string;
   hostName: string;
   personalSpaceId?: string;
+  /** The account's encryption key, base64. It never leaves the user's machines unwrapped. */
+  accountKey?: string;
   /** Project directories whose sessions also go to a team space. */
   shares: Share[];
   /** Project directories that never leave this machine. */

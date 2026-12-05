@@ -4,8 +4,12 @@ import { appendFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { randomUUID } from 'node:crypto';
+
+import { keyCheck, newKey, unwrapFromTransfer, wrapForSelf, wrapForTransfer } from '../protocol/crypto.ts';
 import { createApi, login, register } from './api.ts';
-import { defaultContext, loadConfig, loadState, mirrorRoot, requireLogin, saveConfig } from './context.ts';
+import { defaultContext, loadConfig, loadState, mirrorRoot, requireLogin, saveConfig, saveState } from './context.ts';
+import { accountKeyOf, spaceKeyOf } from './keys.ts';
 import type { Config } from './context.ts';
 import { MIN_OBELISK_VERSION, mirrorRoots, obeliskVersion, versionAtLeast } from './obelisk.ts';
 import { installShim, shimInstalled, uninstallShim } from './shim.ts';
@@ -33,6 +37,10 @@ Teams
   obc share remove <project dir> --team <team>
   obc share list
   obc exclude add | remove <project dir>      keep a project's sessions on this machine only
+  obc purge [--team <team>]                   delete what your account uploaded to a space; the next sync uploads it again
+
+Everything is encrypted on this machine before upload. The server stores ciphertext and never holds a key.
+Login and invite codes carry the key; share them only with the machine or person they are for.
 `;
 
 function parseArgs(argv: string[]): { positional: string[]; flags: Record<string, string | true> } {
@@ -60,6 +68,12 @@ function logHook(cloudHome: string, message: string): void {
     if ((statSync(path, { throwIfNoEntry: false })?.size ?? 0) > 256 * 1024) writeFileSync(path, '');
     appendFileSync(path, `${new Date().toISOString()} ${message}\n`);
   } catch { /* a log must not break a search */ }
+}
+
+function splitCode(value: string): [string, string] {
+  const at = value.trim().indexOf('-');
+  if (at < 1 || at === value.trim().length - 1) throw new Error('the code must be the whole text that was printed, including the part after the dash');
+  return [value.trim().slice(0, at).toUpperCase(), value.trim().slice(at + 1).toUpperCase()];
 }
 
 const megabytes = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(1)} MB`;
@@ -92,16 +106,34 @@ async function main(): Promise<void> {
     case 'login': {
       const server = text(flags, 'server').replace(/\/+$/, '');
       const identity = { hostId: config.hostId, hostName: typeof flags['host-name'] === 'string' ? flags['host-name'] : config.hostName };
-      const auth = command === 'register'
-        ? await register(server, { ...identity, name: text(flags, 'name'), ...(typeof flags['secret'] === 'string' ? { secret: flags['secret'] } : {}) })
-        : await login(server, { ...identity, code: text(flags, 'code') });
-      saveConfig(ctx, { ...config, ...identity, server, token: auth.token, user: auth.user, personalSpaceId: auth.personalSpaceId });
+      let auth;
+      let accountKey: Buffer;
+      if (command === 'register') {
+        accountKey = newKey();
+        auth = await register(server, {
+          ...identity, name: text(flags, 'name'), keyCheck: keyCheck(accountKey),
+          ...(typeof flags['secret'] === 'string' ? { secret: flags['secret'] } : {}),
+        });
+      } else {
+        // <code>-<secret>: the server checks the code; the secret opens the account key and is never sent.
+        const [code, secret] = splitCode(text(flags, 'code'));
+        auth = await login(server, { ...identity, code });
+        if (!auth.wrappedKey) throw new Error('the server returned no encryption key for this code; make a new one with `obc login-code`');
+        accountKey = unwrapFromTransfer(secret, auth.wrappedKey, 'login');
+        if (auth.keyCheck !== keyCheck(accountKey)) throw new Error('the key in this code does not belong to the account');
+      }
+      saveConfig(ctx, {
+        ...config, ...identity, server, token: auth.token, user: auth.user, personalSpaceId: auth.personalSpaceId,
+        accountKey: accountKey.toString('base64'),
+      });
       console.log(`Signed in as ${auth.user.name} on ${identity.hostName}. Run \`obc sync\` to upload this machine's history.`);
       return;
     }
     case 'login-code': {
-      const { code, expiresInSeconds } = await api().loginCode();
-      console.log(`${code}\nOn the other machine: obc login --server ${config.server} --code ${code}   (valid ${expiresInSeconds / 60} minutes)`);
+      const { secret, wrapped } = wrapForTransfer(accountKeyOf(config), 'login');
+      const { code, expiresInSeconds } = await api().loginCode(wrapped);
+      const full = `${code}-${secret}`;
+      console.log(`${full}\nOn the other machine: obc login --server ${config.server} --code ${full}   (valid ${expiresInSeconds / 60} minutes)\nThis code carries your encryption key. Give it to your own machine only.`);
       return;
     }
     case 'status': {
@@ -111,6 +143,9 @@ async function main(): Promise<void> {
       const version = obeliskVersion();
       console.log(`Server    ${config.server}`);
       console.log(`Account   ${me.user.name} on ${me.host.name}`);
+      console.log(`Encrypted ${!config.accountKey ? 'no key on this machine yet; the next `obc sync` sets it up'
+        : me.user.keyCheck === keyCheck(accountKeyOf(config)) ? 'end to end; the server holds ciphertext only'
+        : 'KEY MISMATCH: sign in again with `obc login`'}`);
       for (const space of me.spaces) {
         const who = space.kind === 'team' ? ` (${space.members.map((m) => m.userName).join(', ')})` : '';
         const uploaded = Object.keys(state.uploads[space.id] ?? {}).length;
@@ -151,6 +186,7 @@ async function main(): Promise<void> {
         console.log(`Downloaded ${megabytes(result.pulled.bytes)} in ${result.pulled.chunks} chunks${result.pulled.complete ? '' : ' (more to come on the next sync)'}`);
       }
       if (result.settingsChanged) console.log('Obelisk settings now list the mirrored history.');
+      for (const name of result.missingKeys ?? []) console.log(`Skipped team ${name}: this machine has no key for it. Ask its owner for a new invite.`);
       return;
     }
     case 'watch': {
@@ -182,14 +218,22 @@ async function main(): Promise<void> {
     case 'team': {
       const [action, value] = positional;
       if (action === 'create') {
-        const team = await api().createTeam(value ?? '');
+        const id = randomUUID();
+        const team = await api().createTeam({ id, name: value ?? '', wrappedKey: wrapForSelf(accountKeyOf(config), id, newKey()) });
         console.log(`Created team ${team.name}. Invite someone with \`obc team invite ${team.name}\`.`);
       } else if (action === 'invite') {
         const team = await findTeam(value ?? '');
-        const { code } = await api().invite(team.id);
-        console.log(`${code}\nThey run: obc team join ${code}   (one use, valid 7 days)`);
+        const teamKey = spaceKeyOf(accountKeyOf(config), team);
+        if (!teamKey) throw new Error(`this machine does not hold the key of team ${team.name}`);
+        const { secret, wrapped } = wrapForTransfer(teamKey, 'invite');
+        const { code } = await api().invite(team.id, wrapped);
+        console.log(`${code}-${secret}\nThey run: obc team join ${code}-${secret}   (one use, valid 7 days)\nThis code carries the team's encryption key. Send it over a channel you trust.`);
       } else if (action === 'join') {
-        const team = await api().joinTeam(value ?? '');
+        const [code, secret] = splitCode(value ?? '');
+        const accountKey = accountKeyOf(config);
+        const team = await api().joinTeam(code);
+        if (!team.wrappedKey) throw new Error('the invite carried no encryption key; ask for a new one');
+        await api().setMyKey(team.id, wrapForSelf(accountKey, team.id, unwrapFromTransfer(secret, team.wrappedKey, 'invite')));
         console.log(`Joined team ${team.name}. Run \`obc sync\` to download what the team shares.`);
       } else if (action === 'list') {
         for (const space of (await api().me()).spaces.filter((s) => s.kind === 'team')) {
@@ -214,6 +258,16 @@ async function main(): Promise<void> {
       console.log(action === 'add'
         ? `Sessions recorded in ${project} (and below) will be shared with team ${team.name} on the next sync.`
         : `Stopped sharing ${project} with team ${team.name}. History already uploaded stays with the team.`);
+      return;
+    }
+    case 'purge': {
+      requireLogin(config);
+      const space = typeof flags['team'] === 'string' ? await findTeam(flags['team']) : { id: config.personalSpaceId, name: 'personal' };
+      const removed = await api().purge(space.id);
+      const state = loadState(ctx);
+      delete state.uploads[space.id];
+      saveState(ctx, state);
+      console.log(`Deleted ${removed.streams} files (${removed.chunks} chunks) of yours from ${space.name}. The next \`obc sync\` uploads this machine's history again.`);
       return;
     }
     case 'exclude': {

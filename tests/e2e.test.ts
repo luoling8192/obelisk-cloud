@@ -9,7 +9,11 @@ import { after, before, test } from 'node:test';
 import { createApi, login, register } from '../src/client/api.ts';
 import type { Context } from '../src/client/context.ts';
 import { loadConfig, mirrorRoot, saveConfig } from '../src/client/context.ts';
+import { accountKeyOf, spaceKeyOf } from '../src/client/keys.ts';
 import { runSync } from '../src/client/sync.ts';
+import {
+  keyCheck, newKey, spaceCipher, unwrapFromTransfer, wrapForSelf, wrapForTransfer,
+} from '../src/protocol/crypto.ts';
 import { encodeFrame } from '../src/protocol/frames.ts';
 import { createApp } from '../src/server/app.ts';
 import { createFsBlobStore } from '../src/server/blobstore.ts';
@@ -71,8 +75,12 @@ function onlyMirror(m: Machine, relative: string): string {
 
 async function signUp(m: Machine, name: string): Promise<void> {
   const config = loadConfig(m.ctx);
-  const auth = await register(url, { name, hostName: m.name, hostId: config.hostId, secret: SECRET });
-  saveConfig(m.ctx, { ...config, hostName: m.name, server: url, token: auth.token, user: auth.user, personalSpaceId: auth.personalSpaceId });
+  const key = newKey();
+  const auth = await register(url, { name, hostName: m.name, hostId: config.hostId, secret: SECRET, keyCheck: keyCheck(key) });
+  saveConfig(m.ctx, {
+    ...config, hostName: m.name, server: url, token: auth.token, user: auth.user, personalSpaceId: auth.personalSpaceId,
+    accountKey: key.toString('base64'),
+  });
 }
 
 const apiOf = (m: Machine) => {
@@ -110,7 +118,7 @@ after(async () => {
 });
 
 test('registration needs the secret', async () => {
-  await assert.rejects(register(url, { name: 'eve', hostName: 'x', hostId: crypto.randomUUID(), secret: 'wrong' }), /403/);
+  await assert.rejects(register(url, { name: 'eve', hostName: 'x', hostId: crypto.randomUUID(), secret: 'wrong', keyCheck: keyCheck(newKey()) }), /403/);
 });
 
 test('a second machine of the same account sees the first machine\'s history', async () => {
@@ -121,10 +129,15 @@ test('a second machine of the same account sees the first machine\'s history', a
   const first = await runSync(a.ctx);
   assert.equal(first.pushed?.files, 5);
 
-  const { code } = await apiOf(a).loginCode();
+  const transfer = wrapForTransfer(accountKeyOf(loadConfig(a.ctx)), 'login');
+  const { code } = await apiOf(a).loginCode(transfer.wrapped);
   const bConfig = loadConfig(b.ctx);
   const auth = await login(url, { code, hostName: b.name, hostId: bConfig.hostId });
-  saveConfig(b.ctx, { ...bConfig, hostName: b.name, server: url, token: auth.token, user: auth.user, personalSpaceId: auth.personalSpaceId });
+  assert.throws(() => unwrapFromTransfer('A'.repeat(26), auth.wrappedKey!, 'login'), /decryption failed/, 'the code alone does not open the key');
+  saveConfig(b.ctx, {
+    ...bConfig, hostName: b.name, server: url, token: auth.token, user: auth.user, personalSpaceId: auth.personalSpaceId,
+    accountKey: unwrapFromTransfer(transfer.secret, auth.wrappedKey!, 'login').toString('base64'),
+  });
   await assert.rejects(login(url, { code, hostName: 'again', hostId: crypto.randomUUID() }), /403/, 'a login code works once');
 
   const pulled = await runSync(b.ctx);
@@ -175,13 +188,22 @@ test('a rewritten file replaces its mirror', async () => {
 
 test('a team member sees shared projects only', async () => {
   await signUp(c, 'bob');
-  const team = await apiOf(a).createTeam('core');
-  await assert.rejects(apiOf(c).invite(team.id), /404/, 'a non-member cannot see the team');
+  const teamKey = newKey();
+  const teamId = crypto.randomUUID();
+  const aliceKey = accountKeyOf(loadConfig(a.ctx));
+  const bobKey = accountKeyOf(loadConfig(c.ctx));
+  const team = await apiOf(a).createTeam({ id: teamId, name: 'core', wrappedKey: wrapForSelf(aliceKey, teamId, teamKey) });
+  const invite = wrapForTransfer(teamKey, 'invite');
+  await assert.rejects(apiOf(c).invite(team.id, invite.wrapped), /404/, 'a non-member cannot see the team');
   await assert.rejects(apiOf(c).pull(team.id, 0), /404/);
-  const { code } = await apiOf(a).invite(team.id);
-  await apiOf(c).joinTeam(code);
+  const { code } = await apiOf(a).invite(team.id, invite.wrapped);
+  const joined = await apiOf(c).joinTeam(code);
+  await apiOf(c).setMyKey(team.id, wrapForSelf(bobKey, team.id, unwrapFromTransfer(invite.secret, joined.wrappedKey!, 'invite')));
   await assert.rejects(apiOf(a).joinTeam(code), /403/, 'an invite works once');
-  await assert.rejects(apiOf(c).invite(team.id), /403/, 'only the owner invites');
+  await assert.rejects(apiOf(c).invite(team.id, invite.wrapped), /403/, 'only the owner invites');
+  const bobsView = (await apiOf(c).me()).spaces.find((space) => space.id === team.id)!;
+  assert.deepEqual(spaceKeyOf(bobKey, bobsView), teamKey, 'the member reads the team key back with their own account key');
+  assert.throws(() => spaceKeyOf(aliceKey, bobsView), /decryption failed/, 'one member\'s stored copy is useless to another account');
 
   const config = loadConfig(a.ctx);
   saveConfig(a.ctx, { ...config, shares: [{ project: '/work/alpha', spaceId: team.id }] });
@@ -221,15 +243,80 @@ test('lost bookkeeping heals without duplicating or corrupting history', async (
   assert.equal(readFileSync(onlyMirror(b, ALPHA), 'utf8'), readFileSync(join(a.ctx.roots.claude, ALPHA), 'utf8'));
 });
 
-test('the server refuses paths that would leave the mirror', async () => {
-  const header = { v: 1, provider: 'claude', path: '../../.ssh/authorized_keys', gen: 1, offset: 0, rawLen: 1, codec: 'none', enc: 'none', blobLen: 1 };
-  const results = await apiOf(a).push(loadConfig(a.ctx).personalSpaceId!, encodeFrame(header, Buffer.from('x')));
-  assert.deepEqual(results, [{ ok: false, error: 'unsafe path' }]);
-});
-
 test('a quick sync downloads but does not upload', async () => {
   appendFileSync(join(a.ctx.roots.claude, ALPHA), line('/work/alpha', 'written before a quick sync'));
   const quick = await runSync(a.ctx, { quick: true });
   assert.equal(quick.pushed, undefined);
   assert.equal((await runSync(a.ctx, { quick: true })).skipped, 'recent');
+});
+
+test('the server holds ciphertext only', async () => {
+  const stored: Buffer[] = [];
+  const walk = (dir: string) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isDirectory()) walk(join(dir, entry.name));
+      else stored.push(readFileSync(join(dir, entry.name)));
+    }
+  };
+  walk(join(tmp, 'blobs'));
+  for (const name of readdirSync(tmp)) if (name.startsWith('cloud.sqlite')) stored.push(readFileSync(join(tmp, name)));
+  assert.ok(stored.length > 10);
+  const everything = Buffer.concat(stored);
+  for (const secret of ['launch codes', 'first question', 'rewritten and shorter', 'work-alpha', '/work/alpha', 'agent-a1', 'rollout-2026', SESSION_A]) {
+    assert.equal(everything.includes(secret), false, `the server stores "${secret}" in the clear`);
+  }
+
+  const header = { v: 2, provider: 'claude', path: 'projects/x/y.jsonl', gen: 1, offset: 0, rawLen: 1, codec: 'none', enc: 'none', blobLen: 1 };
+  const results = await apiOf(a).push(loadConfig(a.ctx).personalSpaceId!, encodeFrame(header, Buffer.from('x')));
+  assert.deepEqual(results, [{ ok: false, error: 'this server accepts end-to-end encrypted chunks only' }]);
+});
+
+test('a chunk that was altered, moved, or encrypted with another key is rejected', async () => {
+  const config = loadConfig(b.ctx);
+  const spaceId = config.personalSpaceId!;
+  const cipher = spaceCipher(spaceKeyOf(accountKeyOf(config), { id: spaceId, kind: 'personal' })!);
+  const { chunks } = await apiOf(b).pull(spaceId, 0);
+  const { header, body } = chunks[0]!;
+  const binding = {
+    spaceId, hostId: header.hostId, provider: header.provider, pathId: header.path,
+    gen: header.gen, offset: header.offset, rawLen: header.rawLen, codec: header.codec,
+  };
+  assert.ok(cipher.openBody(binding, body).byteLength > 0);
+  const flipped = Buffer.from(body);
+  flipped[flipped.byteLength - 20]! ^= 1;
+  assert.throws(() => cipher.openBody(binding, flipped), /decryption failed/, 'altered bytes');
+  assert.throws(() => cipher.openBody({ ...binding, offset: binding.offset + 1 }, body), /decryption failed/, 'moved to another offset');
+  assert.throws(() => cipher.openBody({ ...binding, pathId: 'f'.repeat(64) }, body), /decryption failed/, 'moved to another file');
+  assert.throws(() => cipher.openBody({ ...binding, spaceId: crypto.randomUUID() }, body), /decryption failed/, 'moved to another space');
+  assert.throws(() => spaceCipher(newKey()).openBody(binding, body), /decryption failed/, 'another key');
+  assert.throws(() => cipher.openMeta('f'.repeat(64), header.meta!), /decryption failed/, 'a path attached to another file');
+});
+
+test('purging deletes an account\'s uploads and the next sync restores them', async () => {
+  const spaceId = loadConfig(a.ctx).personalSpaceId!;
+  const before = (await apiOf(b).pull(spaceId, 0)).chunks.length;
+  assert.ok(before > 0);
+  const removed = await apiOf(a).purge(spaceId);
+  assert.ok(removed.streams >= 5);
+  assert.equal((await apiOf(b).pull(spaceId, 0)).chunks.length, 0);
+  rmSync(join(a.ctx.cloudHome, 'state.json'));
+  await runSync(a.ctx);
+  await runSync(b.ctx);
+  assert.equal(readFileSync(onlyMirror(b, ALPHA), 'utf8'), readFileSync(join(a.ctx.roots.claude, ALPHA), 'utf8'));
+});
+
+test('a client refuses a file path that would leave the mirror', async () => {
+  // A member of a space can encrypt anything, so the receiver checks the decrypted path itself.
+  const config = loadConfig(a.ctx);
+  const spaceId = config.personalSpaceId!;
+  const cipher = spaceCipher(spaceKeyOf(accountKeyOf(config), { id: spaceId, kind: 'personal' })!);
+  const path = '../../../.ssh/authorized_keys';
+  const pathId = cipher.pathId('claude', path);
+  const body = cipher.sealBody({ spaceId, hostId: config.hostId, provider: 'claude', pathId, gen: 1, offset: 0, rawLen: 1, codec: 'none' }, Buffer.from('x'));
+  const header = {
+    v: 2, provider: 'claude', path: pathId, gen: 1, offset: 0, rawLen: 1, codec: 'none',
+    enc: 'aes-256-gcm', keyId: cipher.keyId, meta: cipher.sealMeta(pathId, { path }), blobLen: body.byteLength,
+  };
+  assert.equal((await apiOf(a).push(spaceId, encodeFrame(header, body)))[0]!.ok, true);
+  await assert.rejects(runSync(b.ctx), /unsafe/);
 });

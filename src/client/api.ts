@@ -3,10 +3,13 @@ import type { AuthResponse, MeResponse, PulledChunkHeader, PushResult } from '..
 
 export interface Api {
   me(): Promise<MeResponse>;
-  loginCode(): Promise<{ code: string; expiresInSeconds: number }>;
-  createTeam(name: string): Promise<{ id: string; name: string }>;
-  invite(spaceId: string): Promise<{ code: string; expiresInSeconds: number }>;
-  joinTeam(code: string): Promise<{ id: string; name: string }>;
+  setKeyCheck(keyCheck: string): Promise<unknown>;
+  loginCode(wrappedKey: string): Promise<{ code: string; expiresInSeconds: number }>;
+  createTeam(team: { id: string; name: string; wrappedKey: string }): Promise<{ id: string; name: string }>;
+  invite(spaceId: string, wrappedKey: string): Promise<{ code: string; expiresInSeconds: number }>;
+  joinTeam(code: string): Promise<{ id: string; name: string; wrappedKey: string | null }>;
+  setMyKey(spaceId: string, wrappedKey: string): Promise<unknown>;
+  purge(spaceId: string): Promise<{ streams: number; chunks: number }>;
   push(spaceId: string, frames: Buffer): Promise<PushResult[]>;
   pull(spaceId: string, after: number, signal?: AbortSignal): Promise<{
     chunks: { header: PulledChunkHeader; body: Buffer }[]; cursor: number; more: boolean;
@@ -36,7 +39,7 @@ const json = (body: unknown): RequestInit => ({
   method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
 });
 
-export async function register(server: string, body: { name: string; hostName: string; hostId: string; secret?: string }): Promise<AuthResponse> {
+export async function register(server: string, body: { name: string; hostName: string; hostId: string; keyCheck: string; secret?: string }): Promise<AuthResponse> {
   return await (await request(server, '/v1/register', json(body))).json() as AuthResponse;
 }
 
@@ -49,10 +52,13 @@ export function createApi(server: string, token: string): Api {
     await (await request(server, path, { ...init, token })).json() as T;
   return {
     me: () => call('/v1/me'),
-    loginCode: () => call('/v1/login-codes', json({})),
-    createTeam: (name) => call('/v1/teams', json({ name })),
-    invite: (spaceId) => call(`/v1/spaces/${spaceId}/invites`, json({})),
+    setKeyCheck: (keyCheck) => call('/v1/key-check', json({ keyCheck })),
+    loginCode: (wrappedKey) => call('/v1/login-codes', json({ wrappedKey })),
+    createTeam: (team) => call('/v1/teams', json(team)),
+    invite: (spaceId, wrappedKey) => call(`/v1/spaces/${spaceId}/invites`, json({ wrappedKey })),
     joinTeam: (code) => call('/v1/teams/join', json({ code })),
+    setMyKey: (spaceId, wrappedKey) => call(`/v1/spaces/${spaceId}/my-key`, { ...json({ wrappedKey }), method: 'PUT' }),
+    purge: (spaceId) => call(`/v1/spaces/${spaceId}/purge`, json({})),
     push: async (spaceId, frames) => (await call<{ results: PushResult[] }>(`/v1/spaces/${spaceId}/push`, {
       method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: new Uint8Array(frames),
     })).results,
