@@ -232,3 +232,19 @@ test('the panel asks for its token and serves sessions', async () => {
     await panel.close();
   }
 });
+
+test('listing many long transcripts leaves no file open', { skip: process.platform !== 'linux' && 'needs /proc' }, async () => {
+  const dir = join(tmp, 'many');
+  const head = JSON.stringify({ type: 'user', cwd: '/work/many', timestamp: '2026-12-01T00:00:00Z', message: { role: 'user', content: 'a long one' } });
+  const filler = JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: 'x'.repeat(4000) }] } });
+  const body = `${head}\n${`${filler}\n`.repeat(60)}`;
+  for (let i = 0; i < 80; i++) write(join(dir, '.claude', 'projects', '-work-many', `${String(i).padStart(8, '0')}-1111-4111-8111-111111111111.jsonl`), body);
+  const source = { ...listSources(ctx, loadConfig(ctx), loadState(ctx))[0]!, id: 'many', roots: { claude: join(dir, '.claude') } };
+  const { readdirSync } = await import('node:fs');
+  const open = () => readdirSync('/proc/self/fd').length;
+  const before = open();
+  const sessions = await listSessions([source], new Map());
+  assert.equal(sessions.length, 80);
+  await new Promise((done) => setTimeout(done, 50));
+  assert.ok(open() - before < 5, `descriptors grew from ${before} to ${open()}`);
+});

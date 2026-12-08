@@ -79,7 +79,8 @@ function sessionFiles(source: Source): { provider: ProviderId; path: string }[] 
 }
 
 async function* lines(file: string, end?: number): AsyncGenerator<Record<string, unknown>> {
-  const reader = createInterface({ input: createReadStream(file, end === undefined ? {} : { end }), crlfDelay: Infinity });
+  const input = createReadStream(file, end === undefined ? {} : { end });
+  const reader = createInterface({ input, crlfDelay: Infinity });
   try {
     for await (const line of reader) {
       if (!line) continue;
@@ -89,7 +90,9 @@ async function* lines(file: string, end?: number): AsyncGenerator<Record<string,
       if (record) yield record;
     }
   } finally {
+    // Closing the reader leaves the file open when the caller stopped early; destroy the stream too.
     reader.close();
+    input.destroy();
   }
 }
 

@@ -46,6 +46,16 @@ export function rebuildStatus(ctx: Context): { running: boolean; startedAt: stri
   }
 }
 
+/**
+ * After any sync (command, watch loop or panel): roots that left Obelisk's
+ * settings stay in its index until a full build, so start one.
+ */
+export function afterSync(ctx: Context, hiddenRoots: readonly string[] | undefined): boolean {
+  if (!hiddenRoots || hiddenRoots.length === 0) return false;
+  startRebuild(ctx, loadConfig(ctx));
+  return true;
+}
+
 /** Shows a source to AI agents or hides it, and rebuilds Obelisk's index when something was hidden. */
 export function setAiVisible(ctx: Context, sourceId: string, visible: boolean): { source: Source; rebuilding: boolean } {
   const config = loadConfig(ctx);

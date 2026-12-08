@@ -5,7 +5,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { dirname, extname, join, normalize, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { rebuildStatus, setAiVisible } from './aiview.ts';
+import { afterSync, rebuildStatus, setAiVisible } from './aiview.ts';
 import type { Context } from './context.ts';
 import { loadConfig, loadState } from './context.ts';
 import { shimInstalled } from './shim.ts';
@@ -117,7 +117,7 @@ export function startPanel(ctx: Context, options: PanelOptions): Promise<{ url: 
         return send(res, 200, { rebuilding: result.rebuilding, overview: overview() });
       }
       case 'POST /api/sync': {
-        syncing ??= runSync(ctx).finally(() => { syncing = null; });
+        syncing ??= runSync(ctx).then((done) => { afterSync(ctx, done.hiddenRoots); return done; }).finally(() => { syncing = null; });
         const result = await syncing;
         return send(res, 200, { result, overview: overview() });
       }

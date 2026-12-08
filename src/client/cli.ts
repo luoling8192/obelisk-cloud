@@ -205,8 +205,8 @@ async function main(): Promise<void> {
       }
       if (result.settingsChanged) console.log('Obelisk settings now list the mirrored history shown to AI.');
       if (result.hiddenRoots) {
-        const { startRebuild } = await import('./aiview.ts');
-        startRebuild(ctx, loadConfig(ctx));
+        const { afterSync } = await import('./aiview.ts');
+        afterSync(ctx, result.hiddenRoots);
         if (!quick) console.log('Obelisk is rebuilding its index in the background to drop history hidden from AI.');
       }
       for (const name of result.missingKeys ?? []) console.log(`Skipped team ${name}: this machine has no key for it. Ask its owner for a new invite.`);
@@ -239,6 +239,7 @@ async function main(): Promise<void> {
       for (;;) {
         try {
           const result = await runSync(ctx);
+          if (result.hiddenRoots) (await import('./aiview.ts')).afterSync(ctx, result.hiddenRoots);
           const up = result.pushed?.bytes ?? 0;
           const down = result.pulled?.bytes ?? 0;
           if (up > 0 || down > 0) console.log(`${new Date().toISOString()} uploaded ${megabytes(up)}, downloaded ${megabytes(down)}`);
