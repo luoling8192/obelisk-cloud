@@ -9,6 +9,7 @@ import type {
   AuthResponse, ChunkHeader, MeResponse, PulledChunkHeader, PushResult, SpaceInfo,
 } from '../protocol/types.ts';
 import type { BlobStore } from './blobstore.ts';
+import { blobKeyOf } from './blobstore.ts';
 import type { Database, Tx } from './db.ts';
 import { chunks, hosts, invites, loginCodes, members, spaces, streams, tokens, users } from './schema.ts';
 
@@ -114,6 +115,14 @@ export function createApp({ db, blobs, registrationSecret, allowPlaintext = fals
    * space's numbers visible in order.
    */
   const lockSpace = (tx: Tx, spaceId: string) => tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${spaceId}, 0))`);
+  /**
+   * Bodies are shared by content across spaces, so one file can be referenced
+   * from several spaces. A push holds this lock from storing the file until its
+   * row commits, and reclaiming checks for rows and deletes the file under it,
+   * so a file is never removed while a push that reuses it is in flight.
+   * Lock order is always space, then blob.
+   */
+  const lockBlob = (tx: Tx, key: string) => tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${'blob:' + key}, 0))`);
 
   async function issueToken(tx: Tx, userId: string, hostId: string, hostName: string): Promise<string> {
     // Create the host if it is new, then read it locked: two logins with one host id cannot both claim it.
@@ -236,6 +245,7 @@ export function createApp({ db, blobs, registrationSecret, allowPlaintext = fals
         const appends = stream !== undefined && header.gen === stream.gen && header.offset === stream.size;
         const restarts = header.offset === 0 && (stream === undefined || header.gen > stream.gen);
         if (!appends && !restarts) return { ok: false, conflict: { gen: stream?.gen ?? 0, size: stream?.size ?? 0 } };
+        await lockBlob(tx, blobKeyOf(body));
         const blobKey = blobs.put(body);
         const size = header.offset + header.rawLen;
         let streamId: number;
@@ -308,13 +318,17 @@ export function createApp({ db, blobs, registrationSecret, allowPlaintext = fals
       if (ids.length === 0) return { streams: 0, chunks: 0, orphans: [] as string[] };
       const gone = await tx.delete(chunks).where(inArray(chunks.streamId, ids)).returning({ blobKey: chunks.blobKey });
       await tx.delete(streams).where(inArray(streams.id, ids));
-      const keys = [...new Set(gone.map((row) => row.blobKey))];
-      const stillUsed = keys.length === 0 ? [] : await tx.selectDistinct({ blobKey: chunks.blobKey }).from(chunks).where(inArray(chunks.blobKey, keys));
-      const used = new Set(stillUsed.map((row) => row.blobKey));
-      return { streams: ids.length, chunks: gone.length, orphans: keys.filter((key) => !used.has(key)) };
+      return { streams: ids.length, chunks: gone.length, keys: [...new Set(gone.map((row) => row.blobKey))] };
     });
-    // Files go after the commit: a crash in between leaves unreferenced files, never dangling rows.
-    for (const key of removed.orphans) blobs.delete(key);
+    // Reclaim each file the deleted rows pointed at, one at a time under its lock: check that no row
+    // uses it, then delete it. A crash in between leaves an unreferenced file, never a dangling row.
+    for (const key of removed.keys) {
+      await db.transaction(async (tx) => {
+        await lockBlob(tx, key);
+        const [used] = await tx.select({ seq: chunks.seq }).from(chunks).where(eq(chunks.blobKey, key)).limit(1);
+        if (!used) blobs.delete(key);
+      });
+    }
     return { streams: removed.streams, chunks: removed.chunks };
   }
 

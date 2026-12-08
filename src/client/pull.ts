@@ -9,8 +9,8 @@ import type { PulledChunkHeader, SpaceInfo } from '../protocol/types.ts';
 import type { Api } from './api.ts';
 import type { Context, State } from './context.ts';
 import { mirrorRoot, saveState } from './context.ts';
+import { slug } from './sources.ts';
 
-const slug = (value: string) => value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'x';
 
 /** Directory names say whose history it is, because Obelisk shows the path of each session. */
 export const spaceDirName = (space: Pick<SpaceInfo, 'id' | 'kind' | 'name'>) =>
@@ -21,8 +21,9 @@ class MirrorGap extends Error {}
 
 function apply(
   root: string, spaceId: string, cipher: SpaceCipher, header: PulledChunkHeader, body: Buffer,
-  streams: Record<string, { gen: number; size: number }>,
+  pulled: State['pulls'][string],
 ): boolean {
+  const streams = pulled.streams;
   // The server is not trusted: a chunk that is not encrypted with this space's key could have been put there by anyone.
   if (header.enc !== ENC || typeof header.meta !== 'string') throw new Error(`chunk ${header.seq} is not end-to-end encrypted; refusing it`);
   if (header.keyId !== cipher.keyId) throw new Error(`chunk ${header.seq} was encrypted with another key (${String(header.keyId)})`);
@@ -49,7 +50,9 @@ function apply(
     if (header.offset + header.rawLen <= known.size) return false;
     if (header.offset < known.size) throw new MirrorGap(key);
   }
-  const target = join(root, hostDirName(header), header.provider, path);
+  const hostDir = hostDirName(header);
+  (pulled.hosts ??= {})[hostDir] = { userName: header.userName, hostName: header.hostName, hostId: header.hostId };
+  const target = join(root, hostDir, header.provider, path);
   mkdirSync(dirname(target), { recursive: true });
   let fd: number;
   try {
@@ -81,6 +84,7 @@ export async function pullAll(
     const dir = spaceDirName(space);
     let pulled = state.pulls[space.id] ??= { cursor: 0, dir, streams: {} };
     pulled.dir = dir;
+    pulled.space = { kind: space.kind, name: space.name };
     const root = join(mirrorRoot(ctx), dir);
     let touched = false;
     let restarted = false;
@@ -94,7 +98,7 @@ export async function pullAll(
       }
       try {
         for (const { header, body } of page.chunks) {
-          if (apply(root, space.id, cipher, header, body, pulled.streams)) {
+          if (apply(root, space.id, cipher, header, body, pulled)) {
             summary.chunks += 1;
             summary.bytes += header.rawLen;
             touched = true;
@@ -105,7 +109,7 @@ export async function pullAll(
         // write). Replaying the space from the start rebuilds every stream.
         if (!(error instanceof MirrorGap) || restarted) throw error;
         restarted = true;
-        pulled = state.pulls[space.id] = { cursor: 0, dir, streams: {} };
+        pulled = state.pulls[space.id] = { cursor: 0, dir, streams: {}, space: { kind: space.kind, name: space.name } };
         continue;
       }
       pulled.cursor = page.cursor;

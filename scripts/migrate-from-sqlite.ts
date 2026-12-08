@@ -72,7 +72,14 @@ try {
     })));
     // Rows were inserted with their own ids; move the sequences past them so new rows do not collide.
     await tx.execute(sql`SELECT setval(pg_get_serial_sequence('streams', 'id'), GREATEST((SELECT MAX(id) FROM streams), 1), (SELECT COUNT(*) > 0 FROM streams))`);
-    await tx.execute(sql`SELECT setval(pg_get_serial_sequence('chunks', 'seq'), GREATEST((SELECT MAX(seq) FROM chunks), 1), (SELECT COUNT(*) > 0 FROM chunks))`);
+    // Chunk numbers are what clients keep as cursors. SQLite remembers the highest number it ever
+    // handed out (sqlite_sequence), also after a purge deleted those chunks; start above that, or
+    // new chunks would reuse numbers that clients have already passed and never be pulled.
+    const [highWater] = rows("SELECT seq FROM sqlite_sequence WHERE name = 'chunks'");
+    const lastSeq = Math.max(num(highWater?.['seq'] ?? 0), ...rows('SELECT MAX(seq) AS seq FROM chunks').map((r) => num(r['seq'] ?? 0)));
+    await tx.execute(lastSeq > 0
+      ? sql`SELECT setval(pg_get_serial_sequence('chunks', 'seq'), ${lastSeq}, true)`
+      : sql`SELECT setval(pg_get_serial_sequence('chunks', 'seq'), 1, false)`);
     return result;
   });
   for (const [table, n] of Object.entries(counts)) console.log(`${table.padEnd(12)} ${n}`);

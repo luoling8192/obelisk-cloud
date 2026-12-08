@@ -145,6 +145,8 @@ test('an existing SQLite deployment moves to Postgres with its ids and sequence 
     INSERT INTO members VALUES ('s1', 'u1', 'owner', NULL);
     INSERT INTO streams VALUES (7, 's1', 'h1', 'claude', '${'f'.repeat(64)}', 1, 5000000000, NULL);
     INSERT INTO chunks VALUES (41, 's1', 7, 1, 4999999990, 10, 'zstd', 'aes-256-gcm', 'k', 'blob', 20, '${t}', 'm');
+    INSERT INTO chunks VALUES (50, 's1', 7, 1, 5000000000, 10, 'zstd', 'aes-256-gcm', 'k', 'blob2', 20, '${t}', 'm');
+    DELETE FROM chunks WHERE seq = 50;
   `);
   old.close();
 
@@ -160,7 +162,7 @@ test('an existing SQLite deployment moves to Postgres with its ids and sequence 
     const [next] = await target.db.insert(chunks).values({
       spaceId: 's1', streamId: 7, gen: 1, offset: 5_000_000_000, rawLen: 1, codec: 'none', enc: 'none', blobKey: 'b2', blobLen: 1, createdAt: t,
     }).returning({ seq: chunks.seq });
-    assert.equal(next?.seq, 42, 'new chunks number after the copied ones, so client cursors stay valid');
+    assert.equal(next?.seq, 51, 'new chunks number after every number SQLite ever gave out, purged ones included, so client cursors stay valid');
 
     assert.throws(() => execFileSync(process.execPath, ['--disable-warning=ExperimentalWarning', 'scripts/migrate-from-sqlite.ts', file], {
       env: { ...process.env, DATABASE_URL: target.url! }, stdio: 'pipe',
@@ -170,4 +172,24 @@ test('an existing SQLite deployment moves to Postgres with its ids and sequence 
   } finally {
     await target.close();
   }
+});
+
+test('purging never deletes a file that another space is storing at the same moment', { skip }, async () => {
+  const left = await signIn('left');
+  const right = await signIn('right');
+  for (let i = 0; i < 25; i++) {
+    const text = `shared body ${i}\n`;
+    await left.a.push(left.space, frame(`projects/p/shared-${i}.jsonl`, text));
+    // The same bytes go to another space while the first space is purged.
+    await Promise.all([right.a.push(right.space, frame(`projects/p/copy-${i}.jsonl`, text)), left.a.purge(left.space)]);
+  }
+  let cursor = 0;
+  let received = 0;
+  for (;;) {
+    const page = await right.c.pull(right.space, cursor); // throws when a chunk's file is gone
+    received += page.chunks.length;
+    cursor = page.cursor;
+    if (!page.more) break;
+  }
+  assert.equal(received, 25);
 });

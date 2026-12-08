@@ -21,6 +21,8 @@ export interface Config {
   /** Project directories that never leave this machine. */
   excludes: string[];
   shim?: { path: string; original: { kind: 'symlink'; target: string } | { kind: 'file'; backup: string } };
+  /** Sources (see sources.ts) the user showed to or hid from AI agents; others follow the default. */
+  aiSources?: Record<string, boolean>;
 }
 
 export interface UploadState {
@@ -35,7 +37,14 @@ export interface UploadState {
 export interface State {
   uploads: Record<string, Record<string, UploadState>>;
   projects: Record<string, string>;
-  pulls: Record<string, { cursor: number; dir: string; streams: Record<string, { gen: number; size: number }> }>;
+  pulls: Record<string, {
+    cursor: number;
+    dir: string;
+    streams: Record<string, { gen: number; size: number }>;
+    space?: { kind: 'personal' | 'team'; name: string };
+    /** Mirror directory name of each machine -> who it belongs to, as the server named them. */
+    hosts?: Record<string, { userName: string; hostName: string; hostId: string }>;
+  }>;
   lastQuickSyncMs?: number;
 }
 

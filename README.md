@@ -44,6 +44,20 @@ obc sync
 
 A team sees only the sessions recorded in shared project directories (and below them). Everything else stays in your personal space. `obc exclude add <dir>` keeps a project's sessions on the machine entirely.
 
+### Panel and what AI agents see
+
+```bash
+obc ui                           # prints a link with an access token; opens on 127.0.0.1:7787
+obc ai list                      # every source and whether agents can read it
+obc ai hide team-core-1a2b3c4d/bob@laptop-5e6f7a8b
+```
+
+`obc ui` serves a read-only session browser from this machine: every source (this machine, your other machines, teammates), each session as a conversation with tool calls and reasoning folded. It runs locally because only a machine that holds the keys can read the history. It listens on loopback and asks for the token in the printed link once per browser; on a headless server, reach it through an SSH tunnel.
+
+A source is one machine in one space. Its switch in the panel (or `obc ai show | hide`) decides whether Obelisk indexes it, and so whether AI agents can find it. Your own machines are shown by default; teammates' machines, and your own copies in a team, are hidden until you show them. Hiding a source rebuilds Obelisk's index in the background, because Obelisk otherwise keeps sessions of a root that left its settings.
+
+So that an agent does not mistake another machine's history for its own, the hook adds `session.origin` (for example `teammate bob's machine "laptop" (team core)`) to every `obelisk --search` hit from a mirror, and prints one notice line on stderr for `--search` and `--query` while any other source is shown. Run `obc hook install` again after upgrading to get the new hook.
+
 ### Where mirrored history shows up
 
 Mirrors live under `~/.obelisk/cloud/mirror/<space>/<user>@<machine>-<id>/`, for example `mirror/team-core-1a2b3c4d/alice@laptop-5e6f7a8b/claude/`. Obelisk reports that path for each mirrored session, which tells you whose history it is.
@@ -88,10 +102,11 @@ It copies every row with its ids and sequence numbers, so machines keep their to
 ## Development
 
 ```bash
-npm run typecheck
+npm run typecheck                                         # client, server and panel
 npm test                                                  # server and three simulated machines; in-process Postgres (PGlite)
 OBC_TEST_DATABASE_URL=postgres://... npm test             # the same on a real server, plus the concurrency and migration tests
 npm run db:generate                                       # after editing src/server/schema.ts: writes the next SQL migration
+npm run build                                             # compiles the client and the panel into dist/
 OBC_SERVER=... OBC_SECRET=... scripts/acceptance.sh       # live server and the real Obelisk CLI
 ```
 

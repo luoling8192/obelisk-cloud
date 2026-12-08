@@ -14,6 +14,7 @@ import { tryLock } from './lock.ts';
 import type { Config } from './context.ts';
 import { MIN_OBELISK_VERSION, mirrorRoots, obeliskVersion, versionAtLeast } from './obelisk.ts';
 import { installShim, shimInstalled, uninstallShim } from './shim.ts';
+import { describeSource, listSources } from './sources.ts';
 import { runSync } from './sync.ts';
 
 const USAGE = `obc: sync Obelisk session history across machines and teams
@@ -28,6 +29,11 @@ Sync
   obc sync [--quick] [--background]           upload new history, download everyone else's
   obc watch [--interval <seconds>]            sync in a loop (default 60)
   obc hook install | uninstall                sync automatically before every \`obelisk\` call
+
+Panel and AI view
+  obc ui [--port <n>] [--host <addr>]         browse every machine's sessions in a local web page (default 127.0.0.1:7787)
+  obc ai list                                 which sources AI agents can read through Obelisk
+  obc ai show | hide <source>                 show a source to AI agents, or hide it (the panel does the same)
 
 Teams
   obc team create <name>
@@ -87,6 +93,14 @@ function projectDir(value: string | undefined): string {
 
 async function main(): Promise<void> {
   const [command, ...rest] = process.argv.slice(2);
+  if (command === 'hook-run') {
+    // What the installed hook runs in place of `obelisk` (see shim.ts). Nothing here may stop Obelisk from running.
+    const [real, ...args] = rest;
+    if (!real) throw new Error('usage: obc hook-run <obelisk> [args...]');
+    const { runObelisk } = await import('./aiview.ts');
+    process.exitCode = runObelisk(defaultContext(), real, args);
+    return;
+  }
   const { positional, flags } = parseArgs(rest);
   const ctx = defaultContext();
   const config = loadConfig(ctx);
@@ -158,6 +172,9 @@ async function main(): Promise<void> {
       }
       for (const dir of config.excludes) console.log(`Excluded  ${dir}`);
       console.log(`Mirror    ${mirrorRoot(ctx)} (${mirrorRoots(ctx, 'claude').length + mirrorRoots(ctx, 'codex').length} roots listed for Obelisk)`);
+      for (const source of listSources(ctx, config, state).filter((s) => s.kind === 'mirror')) {
+        console.log(`Source    ${source.ai ? 'shown to AI ' : 'hidden from AI'}  ${describeSource(source)}  (${source.id})`);
+      }
       console.log(`Hook      ${shimInstalled(config) ? `installed at ${config.shim!.path}` : 'not installed (run `obc hook install` to sync before every obelisk call)'}`);
       if (version === null) console.log('Obelisk   not found on PATH');
       else if (!versionAtLeast(version, MIN_OBELISK_VERSION)) {
@@ -186,8 +203,35 @@ async function main(): Promise<void> {
       if (result.pulled) {
         console.log(`Downloaded ${megabytes(result.pulled.bytes)} in ${result.pulled.chunks} chunks${result.pulled.complete ? '' : ' (more to come on the next sync)'}`);
       }
-      if (result.settingsChanged) console.log('Obelisk settings now list the mirrored history.');
+      if (result.settingsChanged) console.log('Obelisk settings now list the mirrored history shown to AI.');
+      if (result.hiddenRoots) {
+        const { afterSync } = await import('./aiview.ts');
+        afterSync(ctx, result.hiddenRoots);
+        if (!quick) console.log('Obelisk is rebuilding its index in the background to drop history hidden from AI.');
+      }
       for (const name of result.missingKeys ?? []) console.log(`Skipped team ${name}: this machine has no key for it. Ask its owner for a new invite.`);
+      return;
+    }
+    case 'ui': {
+      const { startPanel } = await import('./ui.ts');
+      const host = typeof flags['host'] === 'string' ? flags['host'] : '127.0.0.1';
+      const port = Number(flags['port'] ?? 7787);
+      const panel = await startPanel(ctx, { host, port });
+      console.log(`Panel: ${panel.url}\nThe link carries an access token; anyone with it can read every session this machine holds.${host === '127.0.0.1' ? '' : '\nListening beyond loopback: keep the link private.'}\nPress Ctrl+C to stop.`);
+      return new Promise(() => {});
+    }
+    case 'ai': {
+      const { setAiVisible } = await import('./aiview.ts');
+      const [action, value] = positional;
+      if (action === 'list' || action === undefined) {
+        for (const source of listSources(ctx, config, loadState(ctx))) {
+          console.log(`${source.ai ? 'shown ' : 'hidden'}  ${source.id.padEnd(48)}  ${describeSource(source)}`);
+        }
+        return;
+      }
+      if ((action !== 'show' && action !== 'hide') || !value) throw new Error('usage: obc ai list | show <source> | hide <source>');
+      const result = setAiVisible(ctx, value, action === 'show');
+      console.log(`${action === 'show' ? 'AI agents can now read' : 'AI agents can no longer read'} ${describeSource(result.source)}.${result.rebuilding ? ' Obelisk is rebuilding its index in the background to drop it.' : ''}`);
       return;
     }
     case 'watch': {
@@ -195,6 +239,7 @@ async function main(): Promise<void> {
       for (;;) {
         try {
           const result = await runSync(ctx);
+          if (result.hiddenRoots) (await import('./aiview.ts')).afterSync(ctx, result.hiddenRoots);
           const up = result.pushed?.bytes ?? 0;
           const down = result.pulled?.bytes ?? 0;
           if (up > 0 || down > 0) console.log(`${new Date().toISOString()} uploaded ${megabytes(up)}, downloaded ${megabytes(down)}`);

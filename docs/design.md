@@ -34,7 +34,7 @@ Continuing a session on another machine is not a goal.
 | Leaving a team, removing a member, rotating a team key, revoking a machine | Nothing yet. `obc purge` deletes an account's own uploads from a space; mirrors on other machines keep their copies until a tombstone chunk kind exists |
 | Obelisk memories | Not synced; they are local approvals tied to local file paths |
 | Database-backed providers | Need Obelisk to accept several roots for them, or a normalized export |
-| Web viewer, share links | Nothing yet |
+| Hosted web viewer, share links | `obc ui` is a local viewer; a hosted one would need keys in the browser |
 | Garbage collection of replaced generations | Old chunks stay on disk; pulls already skip them |
 
 ## Measured
