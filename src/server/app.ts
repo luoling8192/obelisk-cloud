@@ -315,7 +315,7 @@ export function createApp({ db, blobs, registrationSecret, allowPlaintext = fals
       await lockSpace(tx, spaceId);
       const ids = (await tx.select({ id: streams.id }).from(streams).innerJoin(hosts, eq(hosts.id, streams.hostId))
         .where(and(eq(streams.spaceId, spaceId), eq(hosts.userId, caller.userId)))).map((row) => row.id);
-      if (ids.length === 0) return { streams: 0, chunks: 0, orphans: [] as string[] };
+      if (ids.length === 0) return { streams: 0, chunks: 0, keys: [] as string[] };
       const gone = await tx.delete(chunks).where(inArray(chunks.streamId, ids)).returning({ blobKey: chunks.blobKey });
       await tx.delete(streams).where(inArray(streams.id, ids));
       return { streams: ids.length, chunks: gone.length, keys: [...new Set(gone.map((row) => row.blobKey))] };
