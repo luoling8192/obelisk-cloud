@@ -27,7 +27,7 @@ const toThreadMessage = (message: Message): ThreadMessageLike => ({
 });
 
 const MarkdownText: TextMessagePartComponent = () => (
-  <MarkdownTextPrimitive remarkPlugins={[remarkGfm]} className="prose prose-stone prose-sm max-w-none break-words prose-pre:bg-stone-900 prose-pre:text-stone-100" />
+  <MarkdownTextPrimitive remarkPlugins={[remarkGfm]} className="prose prose-stone prose-sm max-w-none break-words prose-pre:bg-stone-900 prose-pre:text-stone-100 prose-code:before:content-none prose-code:after:content-none prose-code:rounded prose-code:bg-stone-200/70 prose-code:px-1 prose-code:font-normal" />
 );
 
 const Reasoning: ReasoningMessagePartComponent = ({ text }) => (
@@ -53,7 +53,7 @@ const ToolCard: ToolCallMessagePartComponent = ({ toolName, argsText, result, is
 
 const UserMessage = () => (
   <MessagePrimitive.Root className="flex justify-end py-3">
-    <div className="max-w-[80%] whitespace-pre-wrap break-words rounded-2xl bg-stone-800 px-4 py-2.5 text-sm text-stone-50">
+    <div className="max-h-96 max-w-[80%] overflow-y-auto whitespace-pre-wrap break-words rounded-2xl bg-stone-800 px-4 py-2.5 text-sm text-stone-50">
       <MessagePrimitive.Parts />
     </div>
   </MessagePrimitive.Root>
