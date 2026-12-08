@@ -169,9 +169,9 @@ test('transcripts read as conversations', async () => {
   const sources = listSources(ctx, loadConfig(ctx), loadState(ctx));
   const sessions = await listSessions(sources, cache);
   assert.deepEqual(sessions.map((s) => [s.sourceId, s.provider, s.title, s.cwd]).sort(), [
+    ['local', 'claude', 'Why does login fail?', '/work/app'],
     [PERSONAL, 'codex', 'Add a health check', '/srv/api'],
     [TEAM, 'claude', 'bob asks about the API', '/srv/api'],
-    ['local', 'claude', 'Why does login fail?', '/work/app'],
   ], 'subagent files and summary-only files are not sessions of their own');
 
   const claude = await readSession('claude', join(ctx.roots.claude, 'projects/-work-app/11111111-1111-4111-8111-111111111111.jsonl'));
