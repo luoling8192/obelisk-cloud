@@ -1,68 +1,41 @@
-import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
 
-const SCHEMA = `
-CREATE TABLE IF NOT EXISTS users (
-  id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS hosts (
-  id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id),
-  name TEXT NOT NULL, created_at TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS tokens (
-  token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id),
-  host_id TEXT NOT NULL REFERENCES hosts(id), created_at TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS login_codes (
-  code_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id),
-  expires_at INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS spaces (
-  id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('personal', 'team')),
-  name TEXT NOT NULL, owner_id TEXT NOT NULL REFERENCES users(id), created_at TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS members (
-  space_id TEXT NOT NULL REFERENCES spaces(id), user_id TEXT NOT NULL REFERENCES users(id),
-  role TEXT NOT NULL CHECK (role IN ('owner', 'member')),
-  PRIMARY KEY (space_id, user_id));
-CREATE TABLE IF NOT EXISTS invites (
-  code_hash TEXT PRIMARY KEY, space_id TEXT NOT NULL REFERENCES spaces(id),
-  created_by TEXT NOT NULL REFERENCES users(id), expires_at INTEGER NOT NULL, used_by TEXT);
-CREATE TABLE IF NOT EXISTS streams (
-  id INTEGER PRIMARY KEY, space_id TEXT NOT NULL REFERENCES spaces(id),
-  host_id TEXT NOT NULL REFERENCES hosts(id), provider TEXT NOT NULL, path TEXT NOT NULL,
-  gen INTEGER NOT NULL, size INTEGER NOT NULL, project TEXT,
-  UNIQUE (space_id, host_id, provider, path));
-CREATE TABLE IF NOT EXISTS chunks (
-  seq INTEGER PRIMARY KEY AUTOINCREMENT, space_id TEXT NOT NULL,
-  stream_id INTEGER NOT NULL REFERENCES streams(id),
-  gen INTEGER NOT NULL, offset INTEGER NOT NULL, raw_len INTEGER NOT NULL,
-  codec TEXT NOT NULL, enc TEXT NOT NULL, key_id TEXT,
-  blob_key TEXT NOT NULL, blob_len INTEGER NOT NULL, created_at TEXT NOT NULL);
-CREATE INDEX IF NOT EXISTS idx_chunks_space_seq ON chunks(space_id, seq);
-CREATE INDEX IF NOT EXISTS idx_chunks_stream ON chunks(stream_id, gen);
-`;
+import { drizzle } from 'drizzle-orm/node-postgres';
+import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
+import { migrate } from 'drizzle-orm/node-postgres/migrator';
+import pg from 'pg';
 
-/** Columns added for end-to-end encryption; a database created before them gains them on open. */
-const ADDED_COLUMNS = [
-  ['users', 'key_check'], ['login_codes', 'wrapped_key'], ['invites', 'wrapped_key'],
-  ['members', 'wrapped_key'], ['chunks', 'meta'],
-] as const;
+import * as schema from './schema.ts';
 
-export function openDatabase(path: string): DatabaseSync {
-  const db = new DatabaseSync(path);
-  db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
-  db.exec(SCHEMA);
-  for (const [table, column] of ADDED_COLUMNS) {
-    const existing = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
-    if (!existing.some((row) => row.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT`);
-  }
-  return db;
+export type Database = NodePgDatabase<typeof schema>;
+export type Tx = Parameters<Parameters<Database['transaction']>[0]>[0];
+
+/** SQL migrations made by drizzle-kit from schema.ts; they run at start. */
+export const MIGRATIONS_DIR = fileURLToPath(new URL('../../drizzle', import.meta.url));
+
+export interface OpenDatabase { db: Database; close: () => Promise<void> }
+
+/** Connects to Postgres and brings its schema up to date. */
+export async function openDatabase(url: string, { max = 10 }: { max?: number } = {}): Promise<OpenDatabase> {
+  const pool = new pg.Pool({ connectionString: url, max });
+  // An idle connection that the server drops must not take the process down.
+  pool.on('error', (error) => console.error('postgres pool:', error.message));
+  const db = drizzle(pool, { schema });
+  await migrate(db, { migrationsFolder: MIGRATIONS_DIR });
+  return { db, close: () => pool.end() };
 }
 
-/** Runs `fn` in one write transaction and rolls back when it throws. */
-export function transaction<T>(db: DatabaseSync, fn: () => T): T {
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    const result = fn();
-    db.exec('COMMIT');
-    return result;
-  } catch (error) {
-    db.exec('ROLLBACK');
-    throw error;
-  }
+/**
+ * An in-process Postgres (PGlite) for tests that need no server. It has one
+ * connection, so it cannot show races between connections; tests that need
+ * those run against a real server.
+ */
+export async function openMemoryDatabase(): Promise<OpenDatabase> {
+  const { PGlite } = await import('@electric-sql/pglite');
+  const { drizzle: drizzlePglite } = await import('drizzle-orm/pglite');
+  const { migrate: migratePglite } = await import('drizzle-orm/pglite/migrator');
+  const client = new PGlite();
+  const db = drizzlePglite(client, { schema });
+  await migratePglite(db, { migrationsFolder: MIGRATIONS_DIR });
+  return { db: db as unknown as Database, close: () => client.close() };
 }

@@ -9,6 +9,7 @@
   },
   "files": [
     "dist",
+    "drizzle",
     "README.md"
   ],
   "engines": {
@@ -18,12 +19,20 @@
     "build": "tsc -p tsconfig.build.json",
     "prepare": "npm run build",
     "typecheck": "tsc --noEmit",
-    "test": "node --test tests/*.test.ts",
+    "test": "node --disable-warning=ExperimentalWarning --test tests/*.test.ts",
     "server": "node src/server/main.ts",
-    "obc": "node src/client/cli.ts"
+    "obc": "node src/client/cli.ts",
+    "db:generate": "drizzle-kit generate"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.6.2",
     "@types/node": "^24.0.0",
+    "@types/pg": "^8.23.1",
+    "drizzle-kit": "^0.31.11",
     "typescript": "^5.8.0"
+  },
+  "dependencies": {
+    "drizzle-orm": "^0.45.4",
+    "pg": "^8.23.1"
   }
 }

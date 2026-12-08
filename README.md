@@ -53,10 +53,19 @@ Obelisk reuses its index for 30 seconds after a build. A search inside that wind
 ## Run the server
 
 ```bash
-OBC_DATA_DIR=/data OBC_REGISTRATION_SECRET=<long random value> PORT=8787 node src/server/main.ts
+DATABASE_URL=postgres://user:pass@host:5432/obelisk OBC_DATA_DIR=/data OBC_REGISTRATION_SECRET=<long random value> PORT=8787 \
+  node src/server/main.ts
 ```
 
-The server has no dependencies and no build step. `Dockerfile` runs it the same way; mount a volume at `/data`. Without `OBC_REGISTRATION_SECRET` anyone who can reach the server can create an account.
+The server keeps its metadata (accounts, machines, teams, which chunks exist) in Postgres through Drizzle ORM, and the encrypted chunk bodies as files under `OBC_DATA_DIR/blobs`. It applies its migrations (`drizzle/`) at start. `Dockerfile` runs it the same way; mount a volume at `/data`. Without `OBC_REGISTRATION_SECRET` anyone who can reach the server can create an account.
+
+Moving a deployment that still has `cloud.sqlite`: start Postgres, then run once, with the old volume mounted,
+
+```bash
+DATABASE_URL=postgres://... node scripts/migrate-from-sqlite.ts /data/cloud.sqlite
+```
+
+It copies every row with its ids and sequence numbers, so machines keep their tokens and their place in each space, and refuses to write into a database that already has accounts. Chunk bodies stay where they are.
 
 ## Security
 
@@ -80,7 +89,9 @@ The server has no dependencies and no build step. `Dockerfile` runs it the same 
 
 ```bash
 npm run typecheck
-npm test                                                  # server and three simulated machines in one process
+npm test                                                  # server and three simulated machines; in-process Postgres (PGlite)
+OBC_TEST_DATABASE_URL=postgres://... npm test             # the same on a real server, plus the concurrency and migration tests
+npm run db:generate                                       # after editing src/server/schema.ts: writes the next SQL migration
 OBC_SERVER=... OBC_SECRET=... scripts/acceptance.sh       # live server and the real Obelisk CLI
 ```
 
