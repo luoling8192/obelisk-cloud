@@ -1,34 +1,30 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { join, sep } from 'node:path';
+import { readFileSync } from 'node:fs';
+import { sep } from 'node:path';
 
 import type { ProviderId } from '../protocol/types.ts';
 import type { Context } from './context.ts';
-import { mirrorRoot, writeJsonFile } from './context.ts';
+import { loadConfig, loadState, mirrorRoot, writeJsonFile } from './context.ts';
+import { listSources, PROVIDERS } from './sources.ts';
 
 /** Obelisk reads a list of roots per provider from this release on. */
 export const MIN_OBELISK_VERSION = '0.4.0';
 
-/** Mirror directories that hold transcripts of one provider, one per (space, machine). */
+/** Mirror directories of one provider that AI agents may read, one per (space, machine) shown to them. */
 export function mirrorRoots(ctx: Context, provider: ProviderId): string[] {
-  const roots: string[] = [];
-  const base = mirrorRoot(ctx);
-  const list = (dir: string) => { try { return readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name); } catch { return []; } };
-  for (const space of list(base)) {
-    for (const host of list(join(base, space))) {
-      const root = join(base, space, host, provider);
-      if (existsSync(root)) roots.push(root);
-    }
-  }
-  return roots.sort();
+  return listSources(ctx, loadConfig(ctx), loadState(ctx))
+    .filter((source) => source.kind === 'mirror' && source.ai && source.roots[provider])
+    .map((source) => source.roots[provider]!)
+    .sort();
 }
 
 /**
- * Lists the mirror directories in Obelisk's settings next to the local root,
- * so the next `obelisk` call indexes them. Every other setting is kept.
- * Returns true when the file changed.
+ * Lists the mirror directories shown to AI in Obelisk's settings next to the
+ * local root, so the next `obelisk` call indexes them. Every other setting is kept.
+ * `removed` names mirror roots taken out: Obelisk keeps their sessions in its
+ * index until a full `obelisk --build`.
  */
-export function registerMirrorRoots(ctx: Context): boolean {
+export function registerMirrorRoots(ctx: Context): { changed: boolean; removed: string[] } {
   let settings: Record<string, unknown> = {};
   try {
     const parsed = JSON.parse(readFileSync(ctx.obeliskSettingsPath, 'utf8')) as unknown;
@@ -46,7 +42,8 @@ export function registerMirrorRoots(ctx: Context): boolean {
     ? { ...(rootsValue as Record<string, unknown>) } : {};
   const mirrorPrefix = mirrorRoot(ctx) + sep;
   let changed = false;
-  for (const provider of ['claude', 'codex'] as const) {
+  const removed: string[] = [];
+  for (const provider of PROVIDERS) {
     const mirrors = mirrorRoots(ctx, provider);
     const current = providerRoots[provider] ?? settings[`${provider}Dir`];
     const existing = (Array.isArray(current) ? current : current == null ? [] : [current])
@@ -56,11 +53,12 @@ export function registerMirrorRoots(ctx: Context): boolean {
     // An array is the complete set of roots, so the machine's own root must be in it.
     const next = [...(local.length > 0 ? local : [ctx.roots[provider]]), ...mirrors];
     if (JSON.stringify(next) === JSON.stringify(current)) continue;
+    removed.push(...existing.filter((item) => item.startsWith(mirrorPrefix) && !mirrors.includes(item)));
     providerRoots[provider] = next;
     changed = true;
   }
   if (changed) writeJsonFile(ctx.obeliskSettingsPath, { ...settings, providerRoots }, 0o644);
-  return changed;
+  return { changed, removed };
 }
 
 export function obeliskVersion(binary = 'obelisk'): string | null {
