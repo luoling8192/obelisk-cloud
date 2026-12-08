@@ -18,6 +18,8 @@ export interface SyncResult {
   settingsChanged?: boolean;
   /** Teams whose key this machine does not hold; they are skipped. */
   missingKeys?: string[];
+  /** Mirror roots no longer shown to AI; Obelisk drops them on its next full build. */
+  hiddenRoots?: string[];
 }
 
 const QUICK_THROTTLE_MS = 15_000;
@@ -56,7 +58,10 @@ export async function runSync(ctx: Context, { quick = false }: { quick?: boolean
       result.pushed = await pushAll(ctx, live, state, api, ciphers);
     }
     result.pulled = await pullAll(ctx, state, api, spaces, ciphers, signal);
-    result.settingsChanged = registerMirrorRoots(ctx);
+    saveState(ctx, state);
+    const registered = registerMirrorRoots(ctx);
+    result.settingsChanged = registered.changed;
+    if (registered.removed.length > 0) result.hiddenRoots = registered.removed;
     state.lastQuickSyncMs = Date.now();
     saveState(ctx, state);
     return result;

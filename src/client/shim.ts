@@ -1,8 +1,8 @@
 import { execFileSync } from 'node:child_process';
 import {
-  chmodSync, lstatSync, readFileSync, readlinkSync, realpathSync, renameSync, symlinkSync, unlinkSync, writeFileSync,
+  chmodSync, lstatSync, readFileSync, readlinkSync, renameSync, symlinkSync, unlinkSync, writeFileSync,
 } from 'node:fs';
-import { dirname, extname, join } from 'node:path';
+import { dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import type { Config } from './context.ts';
@@ -21,14 +21,31 @@ const isShim = (path: string) => {
   try { return readFileSync(path, 'utf8').includes(MARKER); } catch { return false; }
 };
 
+function shimScript(original: NonNullable<Config['shim']>['original'], path: string): string {
+  const realCommand = original.kind === 'file' ? original.backup : resolve(dirname(path), original.target);
+  const self = fileURLToPath(import.meta.url);
+  const cli = join(dirname(self), `cli${extname(self)}`);
+  const node = `"${process.execPath}" --disable-warning=ExperimentalWarning "${cli}"`;
+  return `#!/bin/sh
+${MARKER}: syncs session history, then runs the real Obelisk and labels results from other machines.
+${node} sync --quick --background >/dev/null 2>&1 || true
+exec ${node} hook-run "${realCommand}" "$@"
+`;
+}
+
 /**
  * Puts a small script in place of the `obelisk` command. It downloads new
  * history within a short time budget, starts an upload in the background, and
- * then runs the real Obelisk with the same arguments.
+ * then runs the real Obelisk with the same arguments, labelling search results
+ * that come from other machines or people. Installing again over an older
+ * script rewrites it.
  */
 export function installShim(config: Config, path = findObelisk()): Config {
-  if (isShim(path)) return config;
-  const real = realpathSync(path);
+  if (isShim(path)) {
+    if (!config.shim || config.shim.path !== path) return config;
+    writeFileSync(path, shimScript(config.shim.original, path), { mode: 0o755 });
+    return config;
+  }
   const stat = lstatSync(path);
   let original: NonNullable<Config['shim']>['original'];
   if (stat.isSymbolicLink()) {
@@ -39,15 +56,7 @@ export function installShim(config: Config, path = findObelisk()): Config {
     renameSync(path, backup);
     original = { kind: 'file', backup };
   }
-  const realCommand = original.kind === 'file' ? original.backup : real;
-  const self = fileURLToPath(import.meta.url);
-  const cli = join(dirname(self), `cli${extname(self)}`);
-  const script = `#!/bin/sh
-${MARKER}: syncs session history, then runs the real Obelisk.
-"${process.execPath}" "${cli}" sync --quick --background >/dev/null 2>&1 || true
-exec "${realCommand}" "$@"
-`;
-  writeFileSync(path, script, { mode: 0o755 });
+  writeFileSync(path, shimScript(original, path), { mode: 0o755 });
   chmodSync(path, 0o755);
   return { ...config, shim: { path, original } };
 }

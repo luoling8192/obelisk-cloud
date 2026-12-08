@@ -1,6 +1,6 @@
 {
   "name": "obelisk-cloud",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Sync coding-agent session history across machines and teams for Obelisk.",
   "license": "AGPL-3.0-only",
   "type": "module",
@@ -15,12 +15,13 @@
     "node": ">=24"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && npm run build:web",
     "prepare": "npm run build",
-    "typecheck": "tsc --noEmit",
-    "test": "node --test tests/*.test.ts",
+    "typecheck": "tsc --noEmit && npm --prefix web run typecheck",
+    "test": "node --disable-warning=ExperimentalWarning --test tests/*.test.ts",
     "server": "node src/server/main.ts",
-    "obc": "node src/client/cli.ts"
+    "obc": "node src/client/cli.ts",
+    "build:web": "npm --prefix web ci --no-audit --no-fund && npm --prefix web run build"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
