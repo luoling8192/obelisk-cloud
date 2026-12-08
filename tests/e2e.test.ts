@@ -17,7 +17,8 @@ import {
 import { encodeFrame } from '../src/protocol/frames.ts';
 import { createApp } from '../src/server/app.ts';
 import { createFsBlobStore } from '../src/server/blobstore.ts';
-import { openDatabase } from '../src/server/db.ts';
+import type { OpenDatabase } from '../src/server/db.ts';
+import { dumpRows, openTestDatabase } from './database.ts';
 
 const SECRET = 'let-me-in';
 const SESSION_A = '11111111-1111-4111-8111-111111111111';
@@ -33,6 +34,7 @@ const CODEX = 'sessions/2026/12/01/rollout-2026-12-01T10-00-00-44444444-4444-444
 let tmp: string;
 let server: ReturnType<typeof createServer>;
 let url: string;
+let database: OpenDatabase;
 
 interface Machine { ctx: Context; name: string }
 
@@ -94,8 +96,8 @@ let c: Machine;
 
 before(async () => {
   tmp = realpathSync(mkdtempSync(join(tmpdir(), 'obc-e2e-')));
-  const db = openDatabase(join(tmp, 'cloud.sqlite'));
-  const handle = createApp({ db, blobs: createFsBlobStore(join(tmp, 'blobs')), registrationSecret: SECRET });
+  database = await openTestDatabase();
+  const handle = createApp({ db: database.db, blobs: createFsBlobStore(join(tmp, 'blobs')), registrationSecret: SECRET });
   server = createServer((req, res) => { void handle(req, res); });
   await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
   url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -114,6 +116,7 @@ before(async () => {
 
 after(async () => {
   await new Promise((done) => server.close(done));
+  await database.close();
   rmSync(tmp, { recursive: true, force: true });
 });
 
@@ -259,7 +262,7 @@ test('the server holds ciphertext only', async () => {
     }
   };
   walk(join(tmp, 'blobs'));
-  for (const name of readdirSync(tmp)) if (name.startsWith('cloud.sqlite')) stored.push(readFileSync(join(tmp, name)));
+  stored.push(Buffer.from(await dumpRows(database)));
   assert.ok(stored.length > 10);
   const everything = Buffer.concat(stored);
   for (const secret of ['launch codes', 'first question', 'rewritten and shorter', 'work-alpha', '/work/alpha', 'agent-a1', 'rollout-2026', SESSION_A]) {

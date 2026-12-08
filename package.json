@@ -1,6 +1,6 @@
 {
   "name": "obelisk-cloud",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Sync coding-agent session history across machines and teams for Obelisk.",
   "license": "AGPL-3.0-only",
   "type": "module",
@@ -9,6 +9,7 @@
   },
   "files": [
     "dist",
+    "drizzle",
     "README.md"
   ],
   "engines": {
@@ -21,10 +22,18 @@
     "test": "node --disable-warning=ExperimentalWarning --test tests/*.test.ts",
     "server": "node src/server/main.ts",
     "obc": "node src/client/cli.ts",
-    "build:web": "npm --prefix web ci --no-audit --no-fund && npm --prefix web run build"
+    "build:web": "npm --prefix web ci --no-audit --no-fund && npm --prefix web run build",
+    "db:generate": "drizzle-kit generate"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.6.2",
     "@types/node": "^24.0.0",
+    "@types/pg": "^8.23.1",
+    "drizzle-kit": "^0.31.11",
     "typescript": "^5.8.0"
+  },
+  "dependencies": {
+    "drizzle-orm": "^0.45.4",
+    "pg": "^8.23.1"
   }
 }

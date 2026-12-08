@@ -9,11 +9,14 @@ export interface BlobStore {
   delete(key: string): void;
 }
 
+/** The key a body is stored under: its sha256, so equal bodies share one file. */
+export const blobKeyOf = (body: Uint8Array) => createHash('sha256').update(body).digest('hex');
+
 export function createFsBlobStore(rootDir: string): BlobStore {
   const pathFor = (key: string) => join(rootDir, key.slice(0, 2), key.slice(2));
   return {
     put(body) {
-      const key = createHash('sha256').update(body).digest('hex');
+      const key = blobKeyOf(body);
       const target = pathFor(key);
       if (existsSync(target)) return key;
       mkdirSync(dirname(target), { recursive: true });
