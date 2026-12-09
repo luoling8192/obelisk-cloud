@@ -248,3 +248,34 @@ test('listing many long transcripts leaves no file open', { skip: process.platfo
   await new Promise((done) => setTimeout(done, 50));
   assert.ok(open() - before < 5, `descriptors grew from ${before} to ${open()}`);
 });
+
+test('the panel reads compressed Codex transcripts, prefers a plain copy, and survives a cut-off frame', async () => {
+  const { zstdCompressSync } = await import('node:zlib');
+  const root = join(tmp, 'zst', '.codex');
+  const text = CODEX_SESSION;
+  write(join(root, 'archived_sessions/rollout-z1.jsonl.zst'), '');
+  writeFileSync(join(root, 'archived_sessions/rollout-z1.jsonl.zst'), zstdCompressSync(Buffer.from(text)));
+  // Both forms of one session: only the plain one is listed.
+  write(join(root, 'sessions/2026/12/02/rollout-z2.jsonl'), text);
+  writeFileSync(join(root, 'sessions/2026/12/02/rollout-z2.jsonl.zst'), zstdCompressSync(Buffer.from(text)));
+  // A file whose last frame is still being written.
+  const whole = zstdCompressSync(Buffer.from(text));
+  writeFileSync(join(root, 'archived_sessions/rollout-z3.jsonl.zst'), whole.subarray(0, Math.floor(whole.byteLength / 2)));
+
+  const source = { ...listSources(ctx, loadConfig(ctx), loadState(ctx))[0]!, id: 'zst', roots: { codex: root } };
+  const sessions = await listSessions([source], new Map());
+  assert.deepEqual(sessions.map((s) => s.path).sort(), ['archived_sessions/rollout-z1.jsonl.zst', 'sessions/2026/12/02/rollout-z2.jsonl']);
+  assert.ok(sessions.every((s) => s.title === 'Add a health check'));
+
+  const messages = await readSession('codex', join(root, 'archived_sessions/rollout-z1.jsonl.zst'));
+  assert.deepEqual(messages.map((m) => m.role), ['user', 'assistant']);
+  const partial = await readSession('codex', join(root, 'archived_sessions/rollout-z3.jsonl.zst'));
+  assert.ok(Array.isArray(partial), 'a cut-off file reads as far as it goes instead of hanging');
+  // An archive with no title in reach is listed after reading only its head, not inflated whole.
+  const noise = JSON.stringify({ type: 'response_item', payload: { type: 'reasoning', summary: [] }, pad: 'y'.repeat(100_000) }) + '\n';
+  writeFileSync(join(root, 'archived_sessions/rollout-z4.jsonl.zst'), zstdCompressSync(Buffer.from(noise.repeat(600))));
+  const started = performance.now();
+  await listSessions([source], new Map());
+  assert.ok(performance.now() - started < 2000, 'listing stops after the probe limit');
+  await assert.rejects(readSession('codex', join(root, 'archived_sessions/removed.jsonl.zst')), /ENOENT/, 'a file removed after listing is an error for that request, not a crash');
+});

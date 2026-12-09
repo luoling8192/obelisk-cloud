@@ -1,6 +1,7 @@
-import { createReadStream, readdirSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { createZstdDecompress } from 'node:zlib';
 
 import type { ProviderId } from '../protocol/types.ts';
 import type { Source } from './sources.ts';
@@ -57,6 +58,10 @@ function sessionFiles(source: Source): { provider: ProviderId; path: string }[] 
       const child = relative ? `${relative}/${entry.name}` : entry.name;
       if (entry.isDirectory()) walk(provider, root, child);
       else if (entry.isFile() && entry.name.endsWith('.jsonl')) files.push({ provider, path: child });
+      // Codex compresses some transcripts; like Obelisk, read the compressed copy only when there is no plain one.
+      else if (entry.isFile() && entry.name.endsWith('.jsonl.zst') && !existsSync(join(root, child.slice(0, -'.zst'.length)))) {
+        files.push({ provider, path: child });
+      }
     }
   };
   for (const provider of PROVIDERS) {
@@ -79,20 +84,34 @@ function sessionFiles(source: Source): { provider: ProviderId; path: string }[] 
 }
 
 async function* lines(file: string, end?: number): AsyncGenerator<Record<string, unknown>> {
-  const input = createReadStream(file, end === undefined ? {} : { end });
-  const reader = createInterface({ input, crlfDelay: Infinity });
+  const compressed = file.endsWith('.zst');
+  // `end` limits bytes read; on a compressed file it would cut a frame, so there it limits decompressed lines below.
+  const input = createReadStream(file, end === undefined || compressed ? {} : { end });
+  const decoded = compressed ? input.pipe(createZstdDecompress()) : input;
+  // pipe() does not pass a source error on; without this a file removed after listing would crash the panel.
+  if (decoded !== input) input.on('error', (error) => decoded.destroy(error));
+  const reader = createInterface({ input: decoded, crlfDelay: Infinity });
+  let seen = 0;
   try {
     for await (const line of reader) {
+      // For a compressed file `end` counts decompressed bytes, so a listing never inflates a whole archive.
+      seen += Buffer.byteLength(line) + 1;
+      if (compressed && end !== undefined && seen > end) break;
       if (!line) continue;
       let parsed: unknown;
       try { parsed = JSON.parse(line); } catch { continue; } // a line cut off by `end`, or one being written
       const record = asRecord(parsed);
       if (record) yield record;
     }
+  } catch (error) {
+    // A compressed file whose last frame is still being written ends where its readable part ends;
+    // a missing or unreadable file is still an error.
+    if (!compressed || (error as NodeJS.ErrnoException).code?.startsWith('E')) throw error;
   } finally {
-    // Closing the reader leaves the file open when the caller stopped early; destroy the stream too.
+    // Closing the reader leaves the file open when the caller stopped early; destroy the streams too.
     reader.close();
     input.destroy();
+    if (decoded !== input) decoded.destroy();
   }
 }
 

@@ -69,12 +69,14 @@ function sealChunk(item: Planned, cipher: SpaceCipher, spaceId: string, hostId: 
 /** Works out which bytes of one file a space still lacks. Updates `entry` when the file was rewritten. */
 function* plan(file: SourceFile, key: string, entry: UploadState | undefined): Generator<Planned> {
   const chunk = (gen: number, offset: number, raw: Buffer): Pick<Planned, 'header' | 'body'> => {
-    const body = zstdCompressSync(raw);
+    // A compressed transcript would not shrink again; send its bytes as they are.
+    const codec = file.mode === 'binary' ? 'none' : 'zstd';
+    const body = codec === 'zstd' ? zstdCompressSync(raw) : raw;
     return {
       body,
       header: {
         v: PROTOCOL_VERSION, provider: file.provider, path: file.path, gen, offset, rawLen: raw.byteLength,
-        codec: 'zstd', enc: 'none', blobLen: body.byteLength,
+        codec, enc: 'none', blobLen: body.byteLength,
       },
     };
   };
@@ -95,7 +97,8 @@ function* plan(file: SourceFile, key: string, entry: UploadState | undefined): G
     gen += 1;
     uploaded = 0;
   }
-  const end = lineAlignedEnd(file.absolute, uploaded, file.size);
+  // Text is sent up to its last complete line; a compressed file has no lines and is sent whole.
+  const end = file.mode === 'binary' ? file.size : lineAlignedEnd(file.absolute, uploaded, file.size);
   while (uploaded < end) {
     const raw = readRange(file.absolute, uploaded, Math.min(end, uploaded + CHUNK_BYTES));
     if (raw.byteLength === 0) return;
