@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -354,12 +354,16 @@ test('purge and sync exclude each other on one machine', async () => {
     const before = readFileSync(statePath, 'utf8');
     // A purge started while a sync runs must not delete anything: the sync would write its
     // bookkeeping back afterwards and believe that deleted files are still uploaded.
-    const purge = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', 'src/client/cli.ts', 'purge'], {
-      encoding: 'utf8',
-      env: {
-        ...process.env, OBC_HOME: a.ctx.cloudHome, OBELISK_HOME: dirname(a.ctx.obeliskSettingsPath),
-        CLAUDE_CONFIG_DIR: a.ctx.roots.claude, CODEX_HOME: a.ctx.roots.codex,
-      },
+    // Asynchronous, so this process keeps serving the API the child talks to: a purge that
+    // regresses and reaches the server fails the test instead of hanging it.
+    const purge = await new Promise<{ status: number | null; stderr: string }>((done) => {
+      execFile(process.execPath, ['--disable-warning=ExperimentalWarning', 'src/client/cli.ts', 'purge'], {
+        encoding: 'utf8',
+        env: {
+          ...process.env, OBC_HOME: a.ctx.cloudHome, OBELISK_HOME: dirname(a.ctx.obeliskSettingsPath),
+          CLAUDE_CONFIG_DIR: a.ctx.roots.claude, CODEX_HOME: a.ctx.roots.codex,
+        },
+      }, (error, _stdout, stderr) => done({ status: error ? (typeof error.code === 'number' ? error.code : 1) : 0, stderr }));
     });
     assert.equal(purge.status, 1);
     assert.match(purge.stderr, /a sync is running/);
