@@ -330,6 +330,19 @@ test('Codex transcripts compressed with zstd sync as they are, frame by frame, a
   assert.deepEqual(readFileSync(onlyMirror(c, path)), readFileSync(join(a.ctx.roots.codex, path)));
 });
 
+test('a compressed transcript of an excluded project stays home, however large it decompresses', async () => {
+  const { zstdCompressSync } = await import('node:zlib');
+  const path = 'archived_sessions/rollout-2026-11-02T09-00-00-66666666-6666-4666-8666-666666666666.jsonl.zst';
+  const meta = JSON.stringify({ type: 'session_meta', payload: { cwd: '/work/private' } }) + '\n';
+  const filler = JSON.stringify({ type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'x'.repeat(1024 * 1024) }] } }) + '\n';
+  // About 70 MB once decompressed, a few hundred kilobytes on disk.
+  write(a.ctx.roots.codex, path, '');
+  writeFileSync(join(a.ctx.roots.codex, path), zstdCompressSync(Buffer.from(meta + filler.repeat(70))));
+  await runSync(a.ctx);
+  await runSync(b.ctx);
+  assert.equal(mirrored(b, path).length, 0);
+});
+
 test('a client refuses a file path that would leave the mirror', async () => {
   // A member of a space can encrypt anything, so the receiver checks the decrypted path itself.
   const config = loadConfig(a.ctx);

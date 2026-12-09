@@ -271,4 +271,5 @@ test('the panel reads compressed Codex transcripts, prefers a plain copy, and su
   assert.deepEqual(messages.map((m) => m.role), ['user', 'assistant']);
   const partial = await readSession('codex', join(root, 'archived_sessions/rollout-z3.jsonl.zst'));
   assert.ok(Array.isArray(partial), 'a cut-off file reads as far as it goes instead of hanging');
+  await assert.rejects(readSession('codex', join(root, 'archived_sessions/removed.jsonl.zst')), /ENOENT/, 'a file removed after listing is an error for that request, not a crash');
 });

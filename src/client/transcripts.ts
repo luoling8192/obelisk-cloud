@@ -88,6 +88,8 @@ async function* lines(file: string, end?: number): AsyncGenerator<Record<string,
   // `end` limits bytes read; for a compressed file that would cut a frame, so it reads until the caller stops.
   const input = createReadStream(file, end === undefined || compressed ? {} : { end });
   const decoded = compressed ? input.pipe(createZstdDecompress()) : input;
+  // pipe() does not pass a source error on; without this a file removed after listing would crash the panel.
+  if (decoded !== input) input.on('error', (error) => decoded.destroy(error));
   const reader = createInterface({ input: decoded, crlfDelay: Infinity });
   try {
     for await (const line of reader) {
@@ -98,8 +100,9 @@ async function* lines(file: string, end?: number): AsyncGenerator<Record<string,
       if (record) yield record;
     }
   } catch (error) {
-    // A compressed file whose last frame is still being written ends where its readable part ends.
-    if (!compressed) throw error;
+    // A compressed file whose last frame is still being written ends where its readable part ends;
+    // a missing or unreadable file is still an error.
+    if (!compressed || (error as NodeJS.ErrnoException).code?.startsWith('E')) throw error;
   } finally {
     // Closing the reader leaves the file open when the caller stopped early; destroy the streams too.
     reader.close();
