@@ -271,5 +271,11 @@ test('the panel reads compressed Codex transcripts, prefers a plain copy, and su
   assert.deepEqual(messages.map((m) => m.role), ['user', 'assistant']);
   const partial = await readSession('codex', join(root, 'archived_sessions/rollout-z3.jsonl.zst'));
   assert.ok(Array.isArray(partial), 'a cut-off file reads as far as it goes instead of hanging');
+  // An archive with no title in reach is listed after reading only its head, not inflated whole.
+  const noise = JSON.stringify({ type: 'response_item', payload: { type: 'reasoning', summary: [] }, pad: 'y'.repeat(100_000) }) + '\n';
+  writeFileSync(join(root, 'archived_sessions/rollout-z4.jsonl.zst'), zstdCompressSync(Buffer.from(noise.repeat(600))));
+  const started = performance.now();
+  await listSessions([source], new Map());
+  assert.ok(performance.now() - started < 2000, 'listing stops after the probe limit');
   await assert.rejects(readSession('codex', join(root, 'archived_sessions/removed.jsonl.zst')), /ENOENT/, 'a file removed after listing is an error for that request, not a crash');
 });

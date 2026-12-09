@@ -85,14 +85,18 @@ function sessionFiles(source: Source): { provider: ProviderId; path: string }[] 
 
 async function* lines(file: string, end?: number): AsyncGenerator<Record<string, unknown>> {
   const compressed = file.endsWith('.zst');
-  // `end` limits bytes read; for a compressed file that would cut a frame, so it reads until the caller stops.
+  // `end` limits bytes read; on a compressed file it would cut a frame, so there it limits decompressed lines below.
   const input = createReadStream(file, end === undefined || compressed ? {} : { end });
   const decoded = compressed ? input.pipe(createZstdDecompress()) : input;
   // pipe() does not pass a source error on; without this a file removed after listing would crash the panel.
   if (decoded !== input) input.on('error', (error) => decoded.destroy(error));
   const reader = createInterface({ input: decoded, crlfDelay: Infinity });
+  let seen = 0;
   try {
     for await (const line of reader) {
+      // For a compressed file `end` counts decompressed bytes, so a listing never inflates a whole archive.
+      seen += Buffer.byteLength(line) + 1;
+      if (compressed && end !== undefined && seen > end) break;
       if (!line) continue;
       let parsed: unknown;
       try { parsed = JSON.parse(line); } catch { continue; } // a line cut off by `end`, or one being written
