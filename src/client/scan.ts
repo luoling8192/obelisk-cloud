@@ -1,4 +1,5 @@
-import { closeSync, openSync, readdirSync, readSync, statSync } from 'node:fs';
+import { closeSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs';
+import { zstdDecompressSync } from 'node:zlib';
 import { join } from 'node:path';
 
 import type { ProviderId } from '../protocol/types.ts';
@@ -9,14 +10,19 @@ export interface SourceFile {
   /** Relative to the provider root, forward slashes. */
   path: string;
   absolute: string;
-  /** `append` files grow line by line; `replace` files are small and rewritten whole. */
-  mode: 'append' | 'replace';
+  /**
+   * `append` files grow line by line; `replace` files are small and rewritten whole;
+   * `binary` files (Codex's zstd-compressed transcripts) grow by whole frames and are sent as they are.
+   */
+  mode: 'append' | 'replace' | 'binary';
   size: number;
   mtimeMs: number;
 }
 
 const MAX_REPLACE_BYTES = 1024 * 1024;
 const PROJECT_PROBE_BYTES = 256 * 1024;
+/** Larger compressed transcripts are not opened to find their project; they stay unshared, like any file whose project is unknown. */
+const MAX_ZST_PROBE_BYTES = 16 * 1024 * 1024;
 
 function walk(root: string, relative: string, visit: (relative: string, size: number, mtimeMs: number) => void, skipDirs: ReadonlySet<string>): void {
   let entries;
@@ -45,6 +51,7 @@ export function scanSources(ctx: Context): SourceFile[] {
     walk(ctx.roots[provider], base, (path, size, mtimeMs) => {
       const absolute = join(ctx.roots[provider], path);
       if (path.endsWith('.jsonl')) files.push({ provider, path, absolute, mode: 'append', size, mtimeMs });
+      else if (provider === 'codex' && path.endsWith('.jsonl.zst')) files.push({ provider, path, absolute, mode: 'binary', size, mtimeMs });
       else if (provider === 'claude' && path.endsWith('.json') && size <= MAX_REPLACE_BYTES) {
         files.push({ provider, path, absolute, mode: 'replace', size, mtimeMs });
       }
@@ -56,24 +63,39 @@ export function scanSources(ctx: Context): SourceFile[] {
   return files;
 }
 
-function probeProject(file: SourceFile): string | null {
+/** The first part of a transcript as text; a compressed one is decompressed when it is small enough. */
+function headText(file: SourceFile): string | null {
+  if (file.mode === 'binary') {
+    if (file.size > MAX_ZST_PROBE_BYTES) return null;
+    try {
+      return zstdDecompressSync(readFileSync(file.absolute), { maxOutputLength: 64 * 1024 * 1024 }).subarray(0, PROJECT_PROBE_BYTES).toString('utf8');
+    } catch {
+      return null; // still being written, or larger than the probe allows
+    }
+  }
   let fd: number;
   try { fd = openSync(file.absolute, 'r'); } catch { return null; }
   try {
     const buffer = Buffer.alloc(Math.min(file.size, PROJECT_PROBE_BYTES));
     const read = readSync(fd, buffer, 0, buffer.byteLength, 0);
-    for (const line of buffer.subarray(0, read).toString('utf8').split('\n')) {
-      if (!line.includes('"cwd"')) continue;
-      try {
-        const record = JSON.parse(line) as { cwd?: unknown; payload?: { cwd?: unknown } };
-        const cwd = typeof record.cwd === 'string' ? record.cwd : record.payload?.cwd;
-        if (typeof cwd === 'string' && cwd.startsWith('/')) return cwd;
-      } catch { /* a cut-off or foreign line */ }
-    }
-    return null;
+    return buffer.subarray(0, read).toString('utf8');
   } finally {
     closeSync(fd);
   }
+}
+
+function probeProject(file: SourceFile): string | null {
+  const text = headText(file);
+  if (text === null) return null;
+  for (const line of text.split('\n')) {
+    if (!line.includes('"cwd"')) continue;
+    try {
+      const record = JSON.parse(line) as { cwd?: unknown; payload?: { cwd?: unknown } };
+      const cwd = typeof record.cwd === 'string' ? record.cwd : record.payload?.cwd;
+      if (typeof cwd === 'string' && cwd.startsWith('/')) return cwd;
+    } catch { /* a cut-off or foreign line */ }
+  }
+  return null;
 }
 
 /**
@@ -86,7 +108,7 @@ export function projectOf(file: SourceFile, state: State, byKey: ReadonlyMap<str
   const cached = state.projects[key];
   if (cached !== undefined) return cached;
   let project: string | null = null;
-  if (file.mode === 'append') project = probeProject(file);
+  if (file.mode !== 'replace') project = probeProject(file);
   if (project === null && file.provider === 'claude') {
     const parts = file.path.split('/');
     if (parts.length > 3 && parts[0] === 'projects') {

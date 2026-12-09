@@ -1,6 +1,7 @@
-import { createReadStream, readdirSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
+import { createZstdDecompress } from 'node:zlib';
 
 import type { ProviderId } from '../protocol/types.ts';
 import type { Source } from './sources.ts';
@@ -57,6 +58,10 @@ function sessionFiles(source: Source): { provider: ProviderId; path: string }[] 
       const child = relative ? `${relative}/${entry.name}` : entry.name;
       if (entry.isDirectory()) walk(provider, root, child);
       else if (entry.isFile() && entry.name.endsWith('.jsonl')) files.push({ provider, path: child });
+      // Codex compresses some transcripts; like Obelisk, read the compressed copy only when there is no plain one.
+      else if (entry.isFile() && entry.name.endsWith('.jsonl.zst') && !existsSync(join(root, child.slice(0, -'.zst'.length)))) {
+        files.push({ provider, path: child });
+      }
     }
   };
   for (const provider of PROVIDERS) {
@@ -79,8 +84,11 @@ function sessionFiles(source: Source): { provider: ProviderId; path: string }[] 
 }
 
 async function* lines(file: string, end?: number): AsyncGenerator<Record<string, unknown>> {
-  const input = createReadStream(file, end === undefined ? {} : { end });
-  const reader = createInterface({ input, crlfDelay: Infinity });
+  const compressed = file.endsWith('.zst');
+  // `end` limits bytes read; for a compressed file that would cut a frame, so it reads until the caller stops.
+  const input = createReadStream(file, end === undefined || compressed ? {} : { end });
+  const decoded = compressed ? input.pipe(createZstdDecompress()) : input;
+  const reader = createInterface({ input: decoded, crlfDelay: Infinity });
   try {
     for await (const line of reader) {
       if (!line) continue;
@@ -89,10 +97,14 @@ async function* lines(file: string, end?: number): AsyncGenerator<Record<string,
       const record = asRecord(parsed);
       if (record) yield record;
     }
+  } catch (error) {
+    // A compressed file whose last frame is still being written ends where its readable part ends.
+    if (!compressed) throw error;
   } finally {
-    // Closing the reader leaves the file open when the caller stopped early; destroy the stream too.
+    // Closing the reader leaves the file open when the caller stopped early; destroy the streams too.
     reader.close();
     input.destroy();
+    if (decoded !== input) decoded.destroy();
   }
 }
 
