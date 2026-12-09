@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { execFile } from 'node:child_process';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -10,6 +11,7 @@ import { createApi, login, register } from '../src/client/api.ts';
 import type { Context } from '../src/client/context.ts';
 import { loadConfig, mirrorRoot, saveConfig } from '../src/client/context.ts';
 import { accountKeyOf, spaceKeyOf } from '../src/client/keys.ts';
+import { tryLock } from '../src/client/lock.ts';
 import { runSync } from '../src/client/sync.ts';
 import {
   keyCheck, newKey, spaceCipher, unwrapFromTransfer, wrapForSelf, wrapForTransfer,
@@ -341,6 +343,37 @@ test('a compressed transcript of an excluded project stays home, however large i
   await runSync(a.ctx);
   await runSync(b.ctx);
   assert.equal(mirrored(b, path).length, 0);
+});
+
+test('purge and sync exclude each other on one machine', async () => {
+  const spaceId = loadConfig(a.ctx).personalSpaceId!;
+  const statePath = join(a.ctx.cloudHome, 'state.json');
+  const release = tryLock(join(a.ctx.cloudHome, 'sync.lock'));
+  assert.ok(release, 'the test holds the lock as a running sync would');
+  try {
+    const before = readFileSync(statePath, 'utf8');
+    // A purge started while a sync runs must not delete anything: the sync would write its
+    // bookkeeping back afterwards and believe that deleted files are still uploaded.
+    // Asynchronous, so this process keeps serving the API the child talks to: a purge that
+    // regresses and reaches the server fails the test instead of hanging it.
+    const purge = await new Promise<{ status: number | null; stderr: string }>((done) => {
+      execFile(process.execPath, ['--disable-warning=ExperimentalWarning', 'src/client/cli.ts', 'purge'], {
+        encoding: 'utf8',
+        env: {
+          ...process.env, OBC_HOME: a.ctx.cloudHome, OBELISK_HOME: dirname(a.ctx.obeliskSettingsPath),
+          CLAUDE_CONFIG_DIR: a.ctx.roots.claude, CODEX_HOME: a.ctx.roots.codex,
+        },
+      }, (error, _stdout, stderr) => done({ status: error ? (typeof error.code === 'number' ? error.code : 1) : 0, stderr }));
+    });
+    assert.equal(purge.status, 1);
+    assert.match(purge.stderr, /a sync is running/);
+    assert.equal(readFileSync(statePath, 'utf8'), before, 'bookkeeping is untouched');
+    assert.ok((await apiOf(b).pull(spaceId, 0)).chunks.length > 0, 'nothing was deleted on the server');
+    // And the other way round: a sync while the lock is held does nothing.
+    assert.equal((await runSync(a.ctx)).skipped, 'busy');
+  } finally {
+    release!();
+  }
 });
 
 test('a client refuses a file path that would leave the mirror', async () => {
