@@ -79,7 +79,7 @@ function headText(file: SourceFile): string | null {
     // Decompress only the head: the project is in the first record, and the whole file can be
     // hundreds of megabytes. A very compressible head can still expand a lot, so the compressed
     // slice shrinks until its output fits.
-    for (let take = Math.min(file.size, ZST_HEAD_BYTES); take >= 512; take = Math.floor(take / 4)) {
+    for (let take = Math.min(file.size, ZST_HEAD_BYTES); take > 0; take = take > 512 ? Math.floor(take / 4) : 0) {
       try {
         const out = zstdDecompressSync(readHead(file.absolute, take), {
           finishFlush: zstdConstants.ZSTD_e_continue, maxOutputLength: ZST_MAX_OUTPUT,
