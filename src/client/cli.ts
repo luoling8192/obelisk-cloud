@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { keyCheck, newKey, unwrapFromTransfer, wrapForSelf, wrapForTransfer } from '../protocol/crypto.ts';
 import { createApi, login, register } from './api.ts';
 import { defaultContext, loadConfig, loadState, mirrorRoot, requireLogin, saveConfig, saveState } from './context.ts';
+import { distillForComitree, pushDistilledBundle, writeDistilledOutput } from './distill.ts';
 import { accountKeyOf, spaceKeyOf } from './keys.ts';
 import { tryLock } from './lock.ts';
 import type { Config } from './context.ts';
@@ -45,6 +46,11 @@ Teams
   obc share list
   obc exclude add | remove <project dir>      keep a project's sessions on this machine only
   obc purge [--team <team>]                   delete what your account uploaded to a space; the next sync uploads it again
+
+Comitree Discover feed (client-side E2EE distillation)
+  obc distill [--team <team>] [--include-personal] [--dry-run] [--reset] [--out <file.json|file.js>] [--endpoint <url>] [--token <token>]
+  obc comitree set --endpoint <url> [--token <token>] [--team <team>] [--include-personal]
+  obc comitree status | unset
 
 Everything is encrypted on this machine before upload. The server stores ciphertext and never holds a key.
 Login and invite codes carry the key; share them only with the machine or person they are for.
@@ -324,6 +330,68 @@ async function main(): Promise<void> {
       }
       console.log(`Deleted ${removed.streams} files (${removed.chunks} chunks) of yours from ${space.name}. The next \`obc sync\` uploads this machine's history again.`);
       return;
+    }
+    case 'distill': {
+      const state = loadState(ctx);
+      const dryRun = flags['dry-run'] === true;
+      const reset = flags['reset'] === true;
+      const includePersonal = flags['include-personal'] === true || config.comitree?.includePersonal === true;
+      const team = typeof flags['team'] === 'string' ? flags['team'] : config.comitree?.team;
+      const outPath = typeof flags['out'] === 'string' ? resolve(flags['out']) : null;
+      const endpoint = typeof flags['endpoint'] === 'string' ? flags['endpoint'] : config.comitree?.endpoint;
+      const token = typeof flags['token'] === 'string' ? flags['token'] : config.comitree?.token;
+      const result = await distillForComitree(ctx, config, state, {
+        ...(team ? { team } : {}),
+        includePersonal,
+        dryRun,
+        reset,
+      });
+      if (outPath) {
+        writeDistilledOutput(outPath, result.bundle);
+        console.log(`Wrote ${result.emitted} distilled event(s) (${result.skippedUnchanged} unchanged skipped) to ${outPath}.`);
+      }
+      if (endpoint && !dryRun && result.emitted > 0) {
+        const pushed = await pushDistilledBundle(endpoint, result.bundle, token);
+        console.log(`Pushed ${pushed.accepted} distilled event(s) to ${endpoint} (HTTP ${pushed.status}).`);
+      } else if (!outPath) {
+        console.log(
+          `Distilled ${result.emitted} event(s) from ${result.scannedSources} source(s) / ${result.scannedSessions} session(s) (${result.skippedUnchanged} unchanged skipped)${dryRun ? ' [dry-run]' : ''}.`,
+        );
+      }
+      return;
+    }
+    case 'comitree': {
+      const [action] = positional;
+      if (action === 'set') {
+        const endpoint = text(flags, 'endpoint').replace(/\/+$/, '');
+        const token = typeof flags['token'] === 'string' ? flags['token'] : config.comitree?.token;
+        const team = typeof flags['team'] === 'string' ? flags['team'] : undefined;
+        const includePersonal = flags['include-personal'] === true;
+        saveConfig(ctx, {
+          ...config,
+          comitree: { endpoint, ...(token ? { token } : {}), ...(team ? { team } : {}), ...(includePersonal ? { includePersonal: true } : {}) },
+        });
+        console.log(`Configured Comitree feed push -> ${endpoint} (${team ? `team ${team}` : includePersonal ? 'team + personal' : 'team spaces only'}).`);
+        return;
+      }
+      if (action === 'unset') {
+        const next = { ...config };
+        delete next.comitree;
+        saveConfig(ctx, next);
+        console.log('Cleared Comitree feed push configuration.');
+        return;
+      }
+      if (action === 'status' || !action) {
+        if (!config.comitree) {
+          console.log('Comitree feed push is not configured. Run `obc comitree set --endpoint <url>` to enable.');
+        } else {
+          console.log(`Endpoint  ${config.comitree.endpoint}`);
+          console.log(`Scope     ${config.comitree.team ? `team ${config.comitree.team}` : config.comitree.includePersonal ? 'team + personal' : 'team spaces only'}`);
+          console.log(`Token     ${config.comitree.token ? 'configured' : '(none)'}`);
+        }
+        return;
+      }
+      throw new Error('usage: obc comitree set --endpoint <url> [--token <token>] [--team <team>] | status | unset');
     }
     case 'exclude': {
       const [action, value] = positional;
