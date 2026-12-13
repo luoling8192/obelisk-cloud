@@ -7,6 +7,13 @@ import type { ProviderId } from '../protocol/types.ts';
 
 export interface Share { project: string; spaceId: string }
 
+export interface ComitreeTarget {
+  endpoint: string;
+  token?: string;
+  team?: string;
+  includePersonal?: boolean;
+}
+
 export interface Config {
   server?: string;
   token?: string;
@@ -23,6 +30,8 @@ export interface Config {
   shim?: { path: string; original: { kind: 'symlink'; target: string } | { kind: 'file'; backup: string } };
   /** Sources (see sources.ts) the user showed to or hid from AI agents; others follow the default. */
   aiSources?: Record<string, boolean>;
+  /** Optional Comitree ingest endpoint for client-side incremental team-space distillation. */
+  comitree?: ComitreeTarget;
 }
 
 export interface UploadState {

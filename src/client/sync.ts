@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { createApi } from './api.ts';
 import type { Context } from './context.ts';
 import { loadConfig, loadState, requireLogin, saveState } from './context.ts';
+import { distillForComitree, pushDistilledBundle } from './distill.ts';
 import { ciphersFor, ensureAccountKey } from './keys.ts';
 import { tryLock } from './lock.ts';
 import { registerMirrorRoots } from './obelisk.ts';
@@ -20,6 +21,8 @@ export interface SyncResult {
   missingKeys?: string[];
   /** Mirror roots no longer shown to AI; Obelisk drops them on its next full build. */
   hiddenRoots?: string[];
+  /** Incremental team-space events distilled and pushed to Comitree after full sync. */
+  distilled?: { emitted: number; pushed: number; error?: string };
 }
 
 const QUICK_THROTTLE_MS = 15_000;
@@ -62,6 +65,22 @@ export async function runSync(ctx: Context, { quick = false }: { quick?: boolean
     const registered = registerMirrorRoots(ctx);
     result.settingsChanged = registered.changed;
     if (registered.removed.length > 0) result.hiddenRoots = registered.removed;
+    if (!quick && config.comitree?.endpoint) {
+      try {
+        const distilled = await distillForComitree(ctx, config, state, {
+          ...(config.comitree.team ? { team: config.comitree.team } : {}),
+          ...(config.comitree.includePersonal ? { includePersonal: true } : {}),
+        });
+        if (distilled.emitted > 0) {
+          const pushed = await pushDistilledBundle(config.comitree.endpoint, distilled.bundle, config.comitree.token);
+          result.distilled = { emitted: distilled.emitted, pushed: pushed.accepted };
+        } else {
+          result.distilled = { emitted: 0, pushed: 0 };
+        }
+      } catch (error) {
+        result.distilled = { emitted: 0, pushed: 0, error: error instanceof Error ? error.message : String(error) };
+      }
+    }
     state.lastQuickSyncMs = Date.now();
     saveState(ctx, state);
     return result;
