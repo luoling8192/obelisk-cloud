@@ -172,11 +172,27 @@ export function uninstallService(manager: ServiceManager, home = homedir()): boo
   return true;
 }
 
+/**
+ * Whether `launchctl print` output shows a live process. The command also
+ * succeeds for a loaded job that failed to start or keeps exiting, so its exit
+ * code says nothing about the process. The job's own state line is indented
+ * by one tab; deeper lines describe its endpoints.
+ */
+export const launchdJobRunning = (printOutput: string) => /^\tstate = running$/m.test(printOutput);
+
+function launchdRunning(): boolean {
+  try {
+    return launchdJobRunning(run('launchctl', ['print', `${launchdDomain()}/${LAUNCHD_LABEL}`]));
+  } catch {
+    return false;
+  }
+}
+
 export function serviceStatus(manager: ServiceManager, home = homedir()): ServiceStatus {
   const path = serviceFilePath(manager, home);
   const installed = existsSync(path);
   const running = installed && (manager.kind === 'launchd'
-    ? succeeds('launchctl', ['print', `${launchdDomain()}/${LAUNCHD_LABEL}`])
+    ? launchdRunning()
     : succeeds('systemctl', systemctl(manager.scope, 'is-active', '--quiet', `${SERVICE_NAME}.service`)));
   return { installed, running, path, manager };
 }

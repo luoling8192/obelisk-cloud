@@ -284,7 +284,8 @@ async function main(): Promise<void> {
         requireLogin(config);
         const intervalSeconds = Math.max(5, Number(flags['interval'] ?? DEFAULT_SERVICE_INTERVAL_SECONDS));
         const env: Record<string, string> = { HOME: homedir(), PATH: process.env['PATH'] ?? '' };
-        for (const name of CONTEXT_ENV) if (process.env[name]) env[name] = process.env[name]!;
+        // The service has no working directory of ours, so a relative override must become absolute here.
+        for (const name of CONTEXT_ENV) if (process.env[name]) env[name] = resolve(process.env[name]!);
         const file = installService(manager, { command: currentCommand(), intervalSeconds, env, logPath: join(ctx.cloudHome, 'watch.log') });
         console.log(`Installed at ${file.path}. It syncs every ${intervalSeconds} s, starts with the ${manager.kind === 'launchd' || manager.scope === 'user' ? 'login session' : 'machine'}, and restarts if it stops.`);
       } else if (action === 'uninstall') {

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 
 import type { Config } from '../src/client/context.ts';
-import { detectManager, LAUNCHD_LABEL, renderServiceFile, stableNodePath } from '../src/client/service.ts';
+import { detectManager, LAUNCHD_LABEL, launchdJobRunning, renderServiceFile, stableNodePath } from '../src/client/service.ts';
 import type { ServiceSpec } from '../src/client/service.ts';
 import { installShim, shimBypassedBy } from '../src/client/shim.ts';
 
@@ -84,4 +84,21 @@ test('stableNodePath prefers the PATH link over the versioned install directory'
 
   assert.equal(stableNodePath(join(versioned, 'node'), `${other}:${stable}:/usr/bin`), join(stable, 'node'));
   assert.equal(stableNodePath(join(versioned, 'node'), `${other}:/usr/bin`), join(versioned, 'node'));
+});
+
+test('launchdJobRunning reads the job state, not the endpoint states', () => {
+  const job = (state: string) => `gui/501/dev.obelisk-cloud.watch = {
+\tactive count = 0
+\tstate = ${state}
+\tlast exit code = 1
+\tendpoints = {
+\t\t"dev.obelisk-cloud.watch" = {
+\t\t\tstate = active
+\t\t}
+\t}
+}
+`;
+  assert.equal(launchdJobRunning(job('running')), true);
+  assert.equal(launchdJobRunning(job('not running')), false);
+  assert.equal(launchdJobRunning(job('spawn scheduled')), false);
 });
