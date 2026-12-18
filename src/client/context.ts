@@ -55,6 +55,9 @@ export interface Context {
   obeliskSettingsPath: string;
 }
 
+/** Variables that move the paths below. A background service must get the same values as the shell that installed it. */
+export const CONTEXT_ENV = ['OBELISK_HOME', 'OBC_HOME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME'] as const;
+
 export function defaultContext(env: NodeJS.ProcessEnv = process.env): Context {
   const home = homedir();
   const obeliskHome = resolve(env['OBELISK_HOME'] || join(home, '.obelisk'));

@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import {
-  chmodSync, lstatSync, readFileSync, readlinkSync, renameSync, symlinkSync, unlinkSync, writeFileSync,
+  chmodSync, lstatSync, readFileSync, readlinkSync, realpathSync, renameSync, symlinkSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -74,3 +74,24 @@ export function uninstallShim(config: Config): Config {
 }
 
 export const shimInstalled = (config: Config) => config.shim !== undefined && isShim(config.shim.path);
+
+const realPath = (path: string) => {
+  try { return realpathSync(path); } catch { return path; }
+};
+
+/**
+ * The `obelisk` that this PATH runs instead of the installed hook, or null when
+ * the hook is what runs. A PATH that lists another Obelisk first (for example
+ * the Node install directory that an agent runtime puts in front) skips the
+ * hook, and then no sync starts.
+ */
+export function shimBypassedBy(config: Config, path = process.env['PATH'] ?? ''): string | null {
+  if (!shimInstalled(config)) return null;
+  let found: string;
+  try {
+    found = execFileSync('sh', ['-c', 'command -v obelisk'], { encoding: 'utf8', env: { ...process.env, PATH: path } }).trim();
+  } catch {
+    return null;
+  }
+  return found && realPath(found) !== realPath(config.shim!.path) ? found : null;
+}
