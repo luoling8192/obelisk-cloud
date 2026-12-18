@@ -26,11 +26,16 @@ obc login-code                   # on a machine that is signed in; prints a code
 obc login --server https://your-server --code <code>
 obc sync
 
-# sync before every `obelisk` call, with no daemon
+# keep syncing in the background (systemd on Linux, launchd on macOS)
+obc service install
+
+# also sync before every `obelisk` call
 obc hook install
 ```
 
-`obc status` shows the account, what was uploaded and mirrored, and whether the installed Obelisk is new enough.
+`obc service install` runs `obc watch` as a service that starts with the machine (or the login session) and restarts if it stops. Run it again to change `--interval` or after moving the `obc` install. The hook syncs only when the `obelisk` that runs is the hook itself: a PATH that lists another Obelisk first, as agent runtimes often do with the Node bin directory, skips it.
+
+`obc status` shows the account, what was uploaded and mirrored, whether the service runs, whether this PATH skips the hook, and whether the installed Obelisk is new enough.
 
 ### Teams
 
