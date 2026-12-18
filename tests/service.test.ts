@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 
 import type { Config } from '../src/client/context.ts';
-import { detectManager, LAUNCHD_LABEL, renderServiceFile } from '../src/client/service.ts';
+import { detectManager, LAUNCHD_LABEL, renderServiceFile, stableNodePath } from '../src/client/service.ts';
 import type { ServiceSpec } from '../src/client/service.ts';
 import { installShim, shimBypassedBy } from '../src/client/shim.ts';
 
@@ -68,4 +68,20 @@ test('shimBypassedBy names the obelisk that a PATH runs before the hook', () => 
   assert.equal(shimBypassedBy(config, `${localBin}:${nodeBin}:/usr/bin:/bin`), null);
   assert.equal(shimBypassedBy(config, `${nodeBin}:${localBin}:/usr/bin:/bin`), join(nodeBin, 'obelisk'));
   assert.equal(shimBypassedBy(base, `${nodeBin}:/usr/bin:/bin`), null);
+});
+
+test('stableNodePath prefers the PATH link over the versioned install directory', () => {
+  // Homebrew layout: bin/node links to Cellar/node/<version>/bin/node, and the process runs the Cellar path.
+  const versioned = join(tmp, 'Cellar', 'node', '26.1.0', 'bin');
+  const stable = join(tmp, 'brew', 'bin');
+  const other = join(tmp, 'other', 'bin');
+  mkdirSync(versioned, { recursive: true });
+  mkdirSync(stable, { recursive: true });
+  mkdirSync(other, { recursive: true });
+  writeFileSync(join(versioned, 'node'), '');
+  writeFileSync(join(other, 'node'), '');
+  symlinkSync(join(versioned, 'node'), join(stable, 'node'));
+
+  assert.equal(stableNodePath(join(versioned, 'node'), `${other}:${stable}:/usr/bin`), join(stable, 'node'));
+  assert.equal(stableNodePath(join(versioned, 'node'), `${other}:/usr/bin`), join(versioned, 'node'));
 });

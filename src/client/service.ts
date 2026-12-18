@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, extname, join } from 'node:path';
+import { delimiter, dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /** systemd unit name and launchd label of the background sync. */
@@ -102,10 +102,31 @@ WantedBy=${manager.scope === 'system' ? 'multi-user.target' : 'default.target'}
   return { path, content };
 }
 
+const realPath = (path: string) => {
+  try { return realpathSync(path); } catch { return null; }
+};
+
+/**
+ * A path to this Node that survives an upgrade. Homebrew and version managers
+ * run Node from a versioned directory (for example `Cellar/node/26.1.0/bin`)
+ * behind a stable link on PATH. A service that names the versioned path breaks
+ * at the next upgrade, so this returns the first PATH entry that links to the
+ * running Node, or the running path when none does.
+ */
+export function stableNodePath(execPath: string, path: string): string {
+  const target = realPath(execPath);
+  for (const dir of path.split(delimiter)) {
+    if (!dir) continue;
+    const candidate = join(dir, 'node');
+    if (target !== null && realPath(candidate) === target) return candidate;
+  }
+  return execPath;
+}
+
 /** The command line of this very `obc`, so the service runs the same install. */
-export function currentCommand(): string[] {
+export function currentCommand(path = process.env['PATH'] ?? ''): string[] {
   const self = fileURLToPath(import.meta.url);
-  return [process.execPath, '--disable-warning=ExperimentalWarning', join(dirname(self), `cli${extname(self)}`)];
+  return [stableNodePath(process.execPath, path), '--disable-warning=ExperimentalWarning', join(dirname(self), `cli${extname(self)}`)];
 }
 
 const run = (file: string, args: string[]) => execFileSync(file, args, { stdio: ['ignore', 'pipe', 'pipe'], encoding: 'utf8' });
