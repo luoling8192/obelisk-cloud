@@ -139,6 +139,26 @@ const systemctl = (scope: 'system' | 'user', ...args: string[]) => (scope === 'u
 
 const launchdDomain = () => `gui/${process.getuid?.() ?? 0}`;
 
+const LAUNCHD_UNLOAD_TIMEOUT_MS = 10_000;
+const LAUNCHD_UNLOAD_POLL_MS = 200;
+
+/**
+ * Removes the job and waits until launchd has let it go. `bootout` returns
+ * while the job is still being torn down, and a `bootstrap` in that window
+ * fails with "5: Input/output error", so a reinstall over a loaded job failed.
+ */
+function bootoutAndWait(): void {
+  const target = `${launchdDomain()}/${LAUNCHD_LABEL}`;
+  // bootout fails when the job is not loaded; that is the first install.
+  succeeds('launchctl', ['bootout', target]);
+  const wait = new Int32Array(new SharedArrayBuffer(4));
+  for (let waited = 0; waited < LAUNCHD_UNLOAD_TIMEOUT_MS; waited += LAUNCHD_UNLOAD_POLL_MS) {
+    if (!succeeds('launchctl', ['print', target])) return;
+    Atomics.wait(wait, 0, 0, LAUNCHD_UNLOAD_POLL_MS);
+  }
+  throw new Error(`launchd still holds ${LAUNCHD_LABEL} ${LAUNCHD_UNLOAD_TIMEOUT_MS / 1000} s after bootout; run \`obc service install\` again`);
+}
+
 /**
  * Installs `obc watch` as a service that starts at boot or login and restarts
  * when it exits. Installing again rewrites the file and restarts the service,
@@ -149,8 +169,7 @@ export function installService(manager: ServiceManager, spec: ServiceSpec, home 
   mkdirSync(dirname(file.path), { recursive: true });
   mkdirSync(dirname(spec.logPath), { recursive: true });
   if (manager.kind === 'launchd') {
-    // bootout fails when the job is not loaded yet; that is the first install.
-    succeeds('launchctl', ['bootout', `${launchdDomain()}/${LAUNCHD_LABEL}`]);
+    bootoutAndWait();
     writeFileSync(file.path, file.content);
     run('launchctl', ['bootstrap', launchdDomain(), file.path]);
     return file;
@@ -165,7 +184,7 @@ export function installService(manager: ServiceManager, spec: ServiceSpec, home 
 export function uninstallService(manager: ServiceManager, home = homedir()): boolean {
   const path = serviceFilePath(manager, home);
   if (!existsSync(path)) return false;
-  if (manager.kind === 'launchd') succeeds('launchctl', ['bootout', `${launchdDomain()}/${LAUNCHD_LABEL}`]);
+  if (manager.kind === 'launchd') bootoutAndWait();
   else succeeds('systemctl', systemctl(manager.scope, 'disable', '--now', `${SERVICE_NAME}.service`));
   unlinkSync(path);
   if (manager.kind === 'systemd') succeeds('systemctl', systemctl(manager.scope, 'daemon-reload'));
