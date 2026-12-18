@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
 import { appendFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -8,12 +9,15 @@ import { randomUUID } from 'node:crypto';
 
 import { keyCheck, newKey, unwrapFromTransfer, wrapForSelf, wrapForTransfer } from '../protocol/crypto.ts';
 import { createApi, login, register } from './api.ts';
-import { defaultContext, loadConfig, loadState, mirrorRoot, requireLogin, saveConfig, saveState } from './context.ts';
+import { CONTEXT_ENV, defaultContext, loadConfig, loadState, mirrorRoot, requireLogin, saveConfig, saveState } from './context.ts';
 import { accountKeyOf, spaceKeyOf } from './keys.ts';
 import { tryLock } from './lock.ts';
 import type { Config } from './context.ts';
 import { MIN_OBELISK_VERSION, mirrorRoots, obeliskVersion, versionAtLeast } from './obelisk.ts';
-import { installShim, shimInstalled, uninstallShim } from './shim.ts';
+import {
+  currentCommand, DEFAULT_SERVICE_INTERVAL_SECONDS, detectManager, installService, serviceStatus, uninstallService,
+} from './service.ts';
+import { installShim, shimBypassedBy, shimInstalled, uninstallShim } from './shim.ts';
 import { describeSource, listSources } from './sources.ts';
 import { runSync } from './sync.ts';
 
@@ -28,6 +32,8 @@ Account
 Sync
   obc sync [--quick] [--background]           upload new history, download everyone else's
   obc watch [--interval <seconds>]            sync in a loop (default 60)
+  obc service install [--interval <seconds>]  run \`obc watch\` as a systemd or launchd service (default 120)
+  obc service uninstall
   obc hook install | uninstall                sync automatically before every \`obelisk\` call
 
 Panel and AI view
@@ -175,7 +181,16 @@ async function main(): Promise<void> {
       for (const source of listSources(ctx, config, state).filter((s) => s.kind === 'mirror')) {
         console.log(`Source    ${source.ai ? 'shown to AI ' : 'hidden from AI'}  ${describeSource(source)}  (${source.id})`);
       }
-      console.log(`Hook      ${shimInstalled(config) ? `installed at ${config.shim!.path}` : 'not installed (run `obc hook install` to sync before every obelisk call)'}`);
+      const manager = detectManager();
+      const service = manager ? serviceStatus(manager) : null;
+      console.log(`Service   ${!service ? `not supported on ${process.platform}`
+        : !service.installed ? 'not installed (run `obc service install` to sync in the background)'
+        : service.running ? `running from ${service.path}`
+        : `installed at ${service.path} but NOT RUNNING; run \`obc service install\` again`}`);
+      const bypassedBy = shimBypassedBy(config);
+      console.log(`Hook      ${!shimInstalled(config) ? 'not installed (run `obc hook install` to sync before every obelisk call)'
+        : bypassedBy ? `installed at ${config.shim!.path} but SKIPPED: this PATH runs ${bypassedBy} first, so obelisk calls do not sync${service?.running ? '' : '; run `obc service install`'}`
+        : `installed at ${config.shim!.path}`}`);
       if (version === null) console.log('Obelisk   not found on PATH');
       else if (!versionAtLeast(version, MIN_OBELISK_VERSION)) {
         console.log(`Obelisk   ${version} is too old to read mirrored history; run \`npm install --global @obelisk-apps/cli@latest\` (needs ${MIN_OBELISK_VERSION}+)`);
@@ -259,6 +274,23 @@ async function main(): Promise<void> {
         saveConfig(ctx, uninstallShim(config));
         console.log('Removed. The obelisk command is back to the original.');
       } else throw new Error('usage: obc hook install | uninstall');
+      return;
+    }
+    case 'service': {
+      const [action] = positional;
+      const manager = detectManager();
+      if (!manager) throw new Error(`no supported service manager on ${process.platform}; run \`obc watch\` under your own supervisor`);
+      if (action === 'install') {
+        requireLogin(config);
+        const intervalSeconds = Math.max(5, Number(flags['interval'] ?? DEFAULT_SERVICE_INTERVAL_SECONDS));
+        const env: Record<string, string> = { HOME: homedir(), PATH: process.env['PATH'] ?? '' };
+        // The service has no working directory of ours, so a relative override must become absolute here.
+        for (const name of CONTEXT_ENV) if (process.env[name]) env[name] = resolve(process.env[name]!);
+        const file = installService(manager, { command: currentCommand(), intervalSeconds, env, logPath: join(ctx.cloudHome, 'watch.log') });
+        console.log(`Installed at ${file.path}. It syncs every ${intervalSeconds} s, starts with the ${manager.kind === 'launchd' || manager.scope === 'user' ? 'login session' : 'machine'}, and restarts if it stops.`);
+      } else if (action === 'uninstall') {
+        console.log(uninstallService(manager) ? 'Removed the background sync.' : 'No background sync was installed.');
+      } else throw new Error('usage: obc service install [--interval <seconds>] | uninstall');
       return;
     }
     case 'team': {
