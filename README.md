@@ -116,3 +116,7 @@ OBC_SERVER=... OBC_SECRET=... scripts/acceptance.sh       # live server and the 
 ```
 
 See [docs/design.md](docs/design.md) for how it works and what is deliberately left out.
+
+## License
+
+obelisk-cloud is licensed under the GNU Affero General Public License v3.0 (AGPL-3.0-only), the same license as [Obelisk](https://github.com/tommy0103/obelisk); see [LICENSE](LICENSE).
