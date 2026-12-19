@@ -212,11 +212,18 @@ async function main(): Promise<void> {
     }
     case 'sync': {
       const quick = flags['quick'] === true;
+      // The index goes to utree, not to the sync server: it is sent whether or not the sync below works.
+      const sendIndex = async () => {
+        if (quick) return;
+        const index = await pushIndex(ctx);
+        if (index) console.log(`utree      ${index.sent} sessions sent${index.waiting > 0 ? `, ${index.waiting} more on the next sync` : ''}`);
+      };
       let result;
       try {
         result = await runSync(ctx, { quick });
       } catch (error) {
         if (quick) logHook(ctx.cloudHome, `failed: ${error instanceof Error ? error.message : String(error)}`);
+        try { await sendIndex(); } catch (indexError) { console.error(`utree failed: ${indexError instanceof Error ? indexError.message : String(indexError)}`); }
         throw error;
       }
       if (quick) {
@@ -238,10 +245,7 @@ async function main(): Promise<void> {
         if (!quick) console.log('Obelisk is rebuilding its index in the background to drop history hidden from AI.');
       }
       for (const name of result.missingKeys ?? []) console.log(`Skipped team ${name}: this machine has no key for it. Ask its owner for a new invite.`);
-      if (!quick) {
-        const index = await pushIndex(ctx);
-        if (index) console.log(`utree      ${index.sent} sessions sent${index.waiting > 0 ? `, ${index.waiting} more on the next sync` : ''}`);
-      }
+      await sendIndex();
       return;
     }
     case 'ui': {

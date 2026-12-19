@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { basename, join } from 'node:path';
 import { promisify } from 'node:util';
 
@@ -25,9 +26,14 @@ import { listSessions, readTranscript } from './transcripts.ts';
 /** Where the index goes. `since` is the earliest activity that is sent; older sessions stay out. */
 export interface UtreeTarget { endpoint: string; token: string; since: string }
 
+/** How a session leaves the machine: for its owner alone, for the team its project is shared with, or not at all. */
+export type Disposition = 'private' | 'team' | 'excluded';
+
 export interface UtreeState {
-  /** Session file -> the size and time it had when its index was last accepted. */
-  sent: Record<string, { size: number; mtimeMs: number }>;
+  /** The workspace and member the entries below were sent to. Another target starts from nothing. */
+  target?: string;
+  /** Session file -> the size and time it had when its index was last accepted, and how it was sent. */
+  sent: Record<string, { size: number; mtimeMs: number; as: Disposition }>;
   lastSentAt?: string;
   lastError?: string;
 }
@@ -82,6 +88,16 @@ const statePath = (ctx: Context) => join(ctx.cloudHome, 'utree.json');
 export function loadUtreeState(ctx: Context): UtreeState {
   const saved = readJsonFile<Partial<UtreeState>>(statePath(ctx)) ?? {};
   return { ...saved, sent: saved.sent ?? {} };
+}
+
+/** Names a target without keeping its token a second time. */
+const targetId = (target: UtreeTarget) => createHash('sha256').update(`${target.endpoint}\n${target.token}`).digest('hex').slice(0, 16);
+
+/** An excluded project wins over a share, as it does for the sync itself. */
+function dispositionOf(project: string | null, config: Config): Disposition {
+  if (project === null) return 'private';
+  if (config.excludes.some((dir) => isInside(project, dir))) return 'excluded';
+  return config.shares.some((share) => share.spaceId !== config.personalSpaceId && isInside(project, share.project)) ? 'team' : 'private';
 }
 
 /** What a tool was asked to do, in one line: its first text argument, or the arguments as they are. */
@@ -201,7 +217,9 @@ const probeCache = new Map<string, { size: number; mtimeMs: number; summary: Ses
 /**
  * Sends the index of every local session that changed since it was last sent,
  * newest first. A session in an excluded project never leaves the machine. A
- * session is private unless its project is shared with a team.
+ * session is private unless its project is shared with a team. A session also
+ * counts as changed when a share or an exclusion now gives it another
+ * disposition, or when the target is another workspace or member.
  */
 export async function pushIndex(
   ctx: Context, options: { fetch?: typeof fetch; origin?: (cwd: string) => Promise<string | null>; budgetMs?: number } = {},
@@ -211,25 +229,31 @@ export async function pushIndex(
   if (!target) return null;
   const release = tryLock(join(ctx.cloudHome, 'utree.lock'));
   if (!release) return { sent: 0, waiting: 0 };
-  const state = loadUtreeState(ctx);
+  let state = loadUtreeState(ctx);
+  if (state.target !== targetId(target)) state = { target: targetId(target), sent: {} };
   try {
     const fetchImpl = options.fetch ?? fetch;
     const origin = options.origin ?? originOf;
     const deadline = Date.now() + (options.budgetMs ?? RUN_BUDGET_MS);
     const local = listSources(ctx, config, loadState(ctx)).filter((source) => source.kind === 'local');
-    const pending = (await listSessions(local, probeCache)).filter((session) => {
-      if (session.updatedAt < target.since) return false;
+    const pending: { session: SessionSummary; as: Exclude<Disposition, 'excluded'> }[] = [];
+    for (const session of await listSessions(local, probeCache)) {
+      if (session.updatedAt < target.since) continue;
+      const as = dispositionOf(session.cwd, config);
       const sent = state.sent[session.key];
-      return !sent || sent.size !== session.size || sent.mtimeMs !== Date.parse(session.updatedAt);
-    });
+      if (sent && sent.as === as && sent.size === session.size && sent.mtimeMs === Date.parse(session.updatedAt)) continue;
+      // An excluded session is not read at all. One that was sent before the exclusion stays in utree.
+      if (as === 'excluded') state.sent[session.key] = { size: session.size, mtimeMs: Date.parse(session.updatedAt), as };
+      else pending.push({ session, as });
+    }
     const origins = new Map<string, string | null>();
-    let batch: { session: SessionSummary; entry: UtreeSession }[] = [];
+    let batch: { session: SessionSummary; as: Disposition; entry: UtreeSession }[] = [];
     let bytes = 0;
     let sent = 0;
     const flush = async () => {
       if (batch.length === 0) return;
       await send(target, batch.map((item) => item.entry), fetchImpl);
-      for (const { session } of batch) state.sent[session.key] = { size: session.size, mtimeMs: Date.parse(session.updatedAt) };
+      for (const { session, as } of batch) state.sent[session.key] = { size: session.size, mtimeMs: Date.parse(session.updatedAt), as };
       state.lastSentAt = new Date().toISOString();
       delete state.lastError;
       writeJsonFile(statePath(ctx), state);
@@ -238,17 +262,11 @@ export async function pushIndex(
       bytes = 0;
     };
     let handled = 0;
-    for (const session of pending) {
+    for (const { session, as } of pending) {
       if (Date.now() > deadline) break;
       handled++;
       const transcript = await readTranscript(session.provider, join(ctx.roots[session.provider], session.path));
-      const project = transcript.meta.cwd ?? session.cwd;
-      if (project && config.excludes.some((dir) => isInside(project, dir))) {
-        // Remembered as sent, so an excluded session is not read again until it changes.
-        state.sent[session.key] = { size: session.size, mtimeMs: Date.parse(session.updatedAt) };
-        continue;
-      }
-      const shared = project !== null && config.shares.some((share) => share.spaceId !== config.personalSpaceId && isInside(project, share.project));
+      const project = session.cwd;
       let remote = transcript.meta.repositoryUrl;
       if (remote === null && project) {
         if (!origins.has(project)) origins.set(project, await origin(project));
@@ -256,13 +274,13 @@ export async function pushIndex(
       }
       const entry = sessionEntry(session, transcript, {
         machine: config.hostName,
-        space: shared ? 'team' : 'personal',
-        visibility: shared ? 'team' : 'private',
+        space: as === 'team' ? 'team' : 'personal',
+        visibility: as,
         repo: remote ? repositoryName(remote) : null,
       });
       const size = Buffer.byteLength(JSON.stringify(entry));
       if (batch.length > 0 && (batch.length >= BATCH_SESSIONS || bytes + size > BATCH_BYTES)) await flush();
-      batch.push({ session, entry });
+      batch.push({ session, as, entry });
       bytes += size;
     }
     await flush();

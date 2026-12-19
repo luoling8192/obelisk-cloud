@@ -184,6 +184,28 @@ test('a refused send is remembered and tried again', async () => {
   assert.equal(loadUtreeState(ctx).lastError, undefined);
 });
 
+test('a new share, a new exclusion or another target sends unchanged sessions again', async () => {
+  const server = utree();
+  const before = loadConfig(ctx);
+  saveConfig(ctx, { ...before, shares: [...before.shares, { project: '/work/app', spaceId: 'space-team' }] });
+  assert.deepEqual(await pushIndex(ctx, { fetch: server.fetchImpl, origin }), { sent: 1, waiting: 0 });
+  assert.deepEqual(server.requests[0]!.sessions.map((s) => [s.sessionId, s.visibility]), [['session-app', 'team']], 'the share reaches a session that did not change');
+
+  saveConfig(ctx, { ...before, excludes: [...before.excludes, '/work/app'] });
+  assert.deepEqual(await pushIndex(ctx, { fetch: server.fetchImpl, origin }), { sent: 0, waiting: 0 }, 'an exclusion sends nothing');
+  saveConfig(ctx, before);
+  assert.deepEqual(await pushIndex(ctx, { fetch: server.fetchImpl, origin }), { sent: 1, waiting: 0 });
+  assert.deepEqual(server.requests[1]!.sessions.map((s) => [s.sessionId, s.visibility]), [['session-app', 'private']], 'lifting the exclusion sends it again');
+
+  saveConfig(ctx, { ...before, utree: { ...before.utree!, token: 'utree_other_member' } });
+  const other = await pushIndex(ctx, { fetch: server.fetchImpl, origin });
+  assert.deepEqual(other, { sent: 3, waiting: 0 }, 'another member\'s token has received nothing yet');
+  assert.equal(server.requests[2]!.token, 'Bearer utree_other_member');
+  assert.equal(JSON.stringify(server.requests[2]).includes('Rotate the keys'), false);
+  saveConfig(ctx, before);
+  await pushIndex(ctx, { fetch: server.fetchImpl, origin });
+});
+
 test('a run out of time leaves the rest for the next run', async () => {
   const server = utree();
   for (const name of ['a', 'b', 'c']) {
