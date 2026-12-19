@@ -63,6 +63,19 @@ A source is one machine in one space. Its switch in the panel (or `obc ai show |
 
 So that an agent does not mistake another machine's history for its own, the hook adds `session.origin` (for example `teammate bob's machine "laptop" (team core)`) to every `obelisk --search` hit from a mirror, and prints one notice line on stderr for `--search` and `--query` while any other source is shown. Run `obc hook install` again after upgrading to get the new hook.
 
+### Send the session index to utree
+
+```bash
+obc utree set --endpoint https://api.your-utree --token <utree Agent token>
+obc utree status
+```
+
+utree shows where each agent session ran and what it is doing, but it cannot read Obelisk Cloud: the server holds ciphertext only. So each machine sends the index of the sessions recorded on it, every time `obc sync` or `obc watch` runs: the machine, the repository and branch, the times, the model and its output tokens, and the last part of what the person and the agent said, with one line per tool call. Reasoning and tool output stay on the machine.
+
+A session is private to the owner of the token unless its project is shared with a team (`obc share add`). An excluded project (`obc exclude add`) is never sent. Only sessions active since `--since` are sent, which defaults to the moment you run `obc utree set`. The index sent to utree is not end-to-end encrypted: the utree workspace stores it readable, like any other text you give it.
+
+The token belongs to one utree member; make one in the utree settings. `OBC_UTREE_TOKEN` can carry it in place of `--token`.
+
 ### Where mirrored history shows up
 
 Mirrors live under `~/.obelisk/cloud/mirror/<space>/<user>@<machine>-<id>/`, for example `mirror/team-core-1a2b3c4d/alice@laptop-5e6f7a8b/claude/`. Obelisk reports that path for each mirrored session, which tells you whose history it is.
