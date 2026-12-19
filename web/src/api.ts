@@ -25,7 +25,7 @@ export interface SessionSummary {
   sourceId: string;
   provider: 'claude' | 'codex';
   path: string;
-  title: string;
+  title: string | null;
   cwd: string | null;
   startedAt: string | null;
   updatedAt: string;

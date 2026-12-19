@@ -217,6 +217,15 @@ test('a run out of time leaves the rest for the next run', async () => {
   assert.deepEqual(server.requests[0]!.sessions.map((s) => s.sessionId), ['session-c', 'session-b', 'session-a'], 'newest first');
 });
 
+test('a session with no typed person message is sent with an empty title, not a fixed sentence', async () => {
+  const server = utree();
+  write(join(ctx.roots.claude, 'projects/-work-app/66666666-6666-4666-8666-666666666666.jsonl'),
+    claude('/work/app', 'session-wrapped', '<channel_request>Ship the page</channel_request>'), '2026-12-13T00:00:00Z');
+  await pushIndex(ctx, { fetch: server.fetchImpl, origin });
+  const wrapped = server.requests.flatMap((r) => r.sessions).find((s) => s.sessionId === 'session-wrapped');
+  assert.equal(wrapped?.title, '', 'utree shows the session note title, or says there is none');
+});
+
 test('without a utree workspace nothing is read or sent', async () => {
   const { utree: _target, ...rest } = loadConfig(ctx);
   saveConfig(ctx, rest);

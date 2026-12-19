@@ -172,7 +172,8 @@ export function sessionEntry(
   }
   return {
     sessionId: meta.sessionId ?? basename(summary.path).replace(/\.jsonl(\.zst)?$/, ''),
-    title: summary.title,
+    // An empty title lets utree show the session note's title, or say there is none, instead of a fixed sentence.
+    title: summary.title ?? '',
     agent: AGENT_NAME[summary.provider],
     model: meta.model,
     machine: where.machine,

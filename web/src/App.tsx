@@ -80,7 +80,7 @@ export function App() {
     const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
     return (sessions ?? []).filter((s) => {
       if (filter !== 'all' && s.sourceId !== filter) return false;
-      const hay = `${s.title} ${s.cwd ?? ''} ${s.provider}`.toLowerCase();
+      const hay = `${s.title ?? ''} ${s.cwd ?? ''} ${s.provider}`.toLowerCase();
       return words.every((w) => hay.includes(w));
     });
   }, [sessions, filter, query]);
@@ -180,7 +180,7 @@ export function App() {
                     type="button" onClick={() => setSelected(s.key)}
                     className={`w-full rounded-md px-2 py-2 text-left ${selected === s.key ? 'bg-stone-800 text-white' : 'hover:bg-stone-100'}`}
                   >
-                    <div className="line-clamp-2 text-sm">{s.title}</div>
+                    <div className="line-clamp-2 text-sm">{s.title ?? <span className="text-stone-400">无标题</span>}</div>
                     <div className={`mt-1 flex items-center gap-1.5 text-[11px] ${selected === s.key ? 'text-stone-300' : 'text-stone-400'}`}>
                       <span className="rounded border border-current px-1">{s.provider === 'claude' ? 'Claude' : 'Codex'}</span>
                       {source && source.kind !== 'local' && <span className="truncate">{sourceName(source)}</span>}
@@ -201,7 +201,7 @@ export function App() {
           {current ? (
             <>
               <div className="border-b border-stone-200 bg-white px-6 py-3">
-                <div className="truncate font-medium">{current.title}</div>
+                <div className="truncate font-medium">{current.title ?? <span className="text-stone-400">无标题</span>}</div>
                 <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-stone-500">
                   <span>{currentSource ? sourceName(currentSource) : current.sourceId}</span>
                   <span>{current.provider === 'claude' ? 'Claude Code' : 'Codex'}</span>
