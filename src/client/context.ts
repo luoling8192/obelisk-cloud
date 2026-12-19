@@ -23,6 +23,8 @@ export interface Config {
   shim?: { path: string; original: { kind: 'symlink'; target: string } | { kind: 'file'; backup: string } };
   /** Sources (see sources.ts) the user showed to or hid from AI agents; others follow the default. */
   aiSources?: Record<string, boolean>;
+  /** The utree workspace that gets the index of this machine's sessions (see utree.ts). */
+  utree?: { endpoint: string; token: string; since: string };
 }
 
 export interface UploadState {
@@ -73,7 +75,7 @@ export function defaultContext(env: NodeJS.ProcessEnv = process.env): Context {
 
 export const mirrorRoot = (ctx: Context) => join(ctx.cloudHome, 'mirror');
 
-function readJsonFile<T>(path: string): T | null {
+export function readJsonFile<T>(path: string): T | null {
   try {
     return JSON.parse(readFileSync(path, 'utf8')) as T;
   } catch (error) {

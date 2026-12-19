@@ -20,6 +20,7 @@ import {
 import { installShim, shimBypassedBy, shimInstalled, uninstallShim } from './shim.ts';
 import { describeSource, listSources } from './sources.ts';
 import { runSync } from './sync.ts';
+import { checkTarget, loadUtreeState, pushIndex, withTarget } from './utree.ts';
 
 const USAGE = `obc: sync Obelisk session history across machines and teams
 
@@ -35,6 +36,14 @@ Sync
   obc service install [--interval <seconds>]  run \`obc watch\` as a systemd or launchd service (default 120)
   obc service uninstall
   obc hook install | uninstall                sync automatically before every \`obelisk\` call
+
+utree
+  obc utree set --endpoint <url> [--token <token>] [--since <date>]
+                                              send the index of this machine's sessions to a utree workspace
+                                              (the token can come from OBC_UTREE_TOKEN; --since defaults to now)
+  obc utree status
+  obc utree push                              send what changed now; \`obc sync\` and \`obc watch\` do it each time
+  obc utree unset
 
 Panel and AI view
   obc ui [--port <n>] [--host <addr>]         browse every machine's sessions in a local web page (default 127.0.0.1:7787)
@@ -191,6 +200,10 @@ async function main(): Promise<void> {
       console.log(`Hook      ${!shimInstalled(config) ? 'not installed (run `obc hook install` to sync before every obelisk call)'
         : bypassedBy ? `installed at ${config.shim!.path} but SKIPPED: this PATH runs ${bypassedBy} first, so obelisk calls do not sync${service?.running ? '' : '; run `obc service install`'}`
         : `installed at ${config.shim!.path}`}`);
+      if (config.utree) {
+        const index = loadUtreeState(ctx);
+        console.log(`utree     ${config.utree.endpoint}: ${index.lastError ? `LAST SEND FAILED: ${index.lastError}` : `${Object.keys(index.sent).length} sessions sent, last at ${index.lastSentAt ?? 'never'}`}`);
+      }
       if (version === null) console.log('Obelisk   not found on PATH');
       else if (!versionAtLeast(version, MIN_OBELISK_VERSION)) {
         console.log(`Obelisk   ${version} is too old to read mirrored history; run \`npm install --global @obelisk-apps/cli@latest\` (needs ${MIN_OBELISK_VERSION}+)`);
@@ -225,6 +238,10 @@ async function main(): Promise<void> {
         if (!quick) console.log('Obelisk is rebuilding its index in the background to drop history hidden from AI.');
       }
       for (const name of result.missingKeys ?? []) console.log(`Skipped team ${name}: this machine has no key for it. Ask its owner for a new invite.`);
+      if (!quick) {
+        const index = await pushIndex(ctx);
+        if (index) console.log(`utree      ${index.sent} sessions sent${index.waiting > 0 ? `, ${index.waiting} more on the next sync` : ''}`);
+      }
       return;
     }
     case 'ui': {
@@ -261,8 +278,42 @@ async function main(): Promise<void> {
         } catch (error) {
           console.error(`${new Date().toISOString()} sync failed: ${error instanceof Error ? error.message : String(error)}`);
         }
+        // The index goes to utree, not to the sync server: one being down must not stop the other.
+        try {
+          const index = await pushIndex(ctx);
+          if (index && index.sent > 0) console.log(`${new Date().toISOString()} sent ${index.sent} sessions to utree${index.waiting > 0 ? `, ${index.waiting} waiting` : ''}`);
+        } catch (error) {
+          console.error(`${new Date().toISOString()} utree failed: ${error instanceof Error ? error.message : String(error)}`);
+        }
         await new Promise((done) => setTimeout(done, interval));
       }
+    }
+    case 'utree': {
+      const [action] = positional;
+      if (action === 'set') {
+        const token = typeof flags['token'] === 'string' ? flags['token'] : process.env['OBC_UTREE_TOKEN'] ?? config.utree?.token;
+        if (!token) throw new Error('--token <token> is required (or set OBC_UTREE_TOKEN)');
+        const since = typeof flags['since'] === 'string' ? new Date(flags['since']) : config.utree ? new Date(config.utree.since) : new Date();
+        if (Number.isNaN(since.getTime())) throw new Error('--since must be a date, for example 2026-12-01');
+        const target = { endpoint: new URL(text(flags, 'endpoint')).origin, token, since: since.toISOString() };
+        await checkTarget(target);
+        saveConfig(ctx, withTarget(config, target));
+        console.log(`This machine now sends the index of its sessions to ${target.endpoint}, from ${target.since} on.\nA session is private to you in utree unless its project is shared with a team; an excluded project is never sent.`);
+      } else if (action === 'unset') {
+        saveConfig(ctx, withTarget(config, null));
+        console.log('Stopped. Sessions already sent stay in utree.');
+      } else if (action === 'push') {
+        const index = await pushIndex(ctx);
+        if (!index) throw new Error('no utree workspace is set: run `obc utree set --endpoint <url> --token <token>`');
+        console.log(`${index.sent} sessions sent${index.waiting > 0 ? `, ${index.waiting} more waiting; run it again` : ''}`);
+      } else if (action === 'status' || action === undefined) {
+        if (!config.utree) { console.log('No utree workspace is set.'); return; }
+        const state = loadUtreeState(ctx);
+        console.log(`utree     ${config.utree.endpoint}, sessions active since ${config.utree.since}`);
+        console.log(`Sent      ${Object.keys(state.sent).length} sessions, last at ${state.lastSentAt ?? 'never'}`);
+        if (state.lastError) console.log(`Error     ${state.lastError}`);
+      } else throw new Error('usage: obc utree set --endpoint <url> [--token <token>] [--since <date>] | status | push | unset');
+      return;
     }
     case 'hook': {
       if (positional[0] === 'install') {

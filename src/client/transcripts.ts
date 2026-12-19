@@ -26,10 +26,11 @@ export interface SessionSummary {
   size: number;
 }
 
+/** `at` is when the agent wrote the part; an agent message runs from its first part to its last. */
 export type Part =
-  | { type: 'text'; text: string }
+  | { type: 'text'; text: string; at?: string }
   | { type: 'reasoning'; text: string }
-  | { type: 'tool'; id: string; name: string; input: string; output?: string; isError?: boolean };
+  | { type: 'tool'; id: string; name: string; input: string; output?: string; isError?: boolean; at?: string };
 
 export interface Message { id: string; role: 'user' | 'assistant'; parts: Part[]; at?: string }
 
@@ -225,6 +226,29 @@ const stringify = (value: unknown) => typeof value === 'string' ? value : JSON.s
  * message, with tool results attached to their calls.
  */
 export async function readSession(provider: ProviderId, file: string): Promise<Message[]> {
+  return (await readTranscript(provider, file)).messages;
+}
+
+/** What a transcript records about its session besides the conversation. A field the agent did not write stays null. */
+export interface TranscriptMeta {
+  sessionId: string | null;
+  cwd: string | null;
+  branch: string | null;
+  /** Codex records the remote of the working directory; Claude Code does not. */
+  repositoryUrl: string | null;
+  model: string | null;
+  outputTokens: number;
+  startedAt: string | null;
+  endedAt: string | null;
+}
+
+/** The conversation of one transcript with the facts recorded beside it, read in one pass. */
+export async function readTranscript(provider: ProviderId, file: string): Promise<{ messages: Message[]; meta: TranscriptMeta }> {
+  const meta: TranscriptMeta = {
+    sessionId: null, cwd: null, branch: null, repositoryUrl: null, model: null, outputTokens: 0, startedAt: null, endedAt: null,
+  };
+  // Claude Code writes one record per content block of a response, each with the response's usage.
+  const claudeOutput = new Map<string, number>();
   const messages: Message[] = [];
   const tools = new Map<string, Extract<Part, { type: 'tool' }>>();
   let current: Message | null = null;
@@ -241,7 +265,7 @@ export async function readSession(provider: ProviderId, file: string): Promise<M
     return current;
   };
   const addTool = (id: string, name: string, input: unknown, at?: string) => {
-    const part: Extract<Part, { type: 'tool' }> = { type: 'tool', id: id || `t${seq++}`, name, input: clip(stringify(input), TOOL_CHARS) };
+    const part: Extract<Part, { type: 'tool' }> = { type: 'tool', id: id || `t${seq++}`, name, input: clip(stringify(input), TOOL_CHARS), ...(at ? { at } : {}) };
     assistant(at).parts.push(part);
     if (id) tools.set(id, part);
   };
@@ -255,8 +279,22 @@ export async function readSession(provider: ProviderId, file: string): Promise<M
   for await (const record of lines(file)) {
     const at = str(record['timestamp']);
     if (provider === 'claude') {
-      if ((record['type'] !== 'user' && record['type'] !== 'assistant') || record['isSidechain'] === true || record['isMeta'] === true) continue;
-      const content = asRecord(record['message'])?.['content'];
+      if ((record['type'] !== 'user' && record['type'] !== 'assistant') || record['isSidechain'] === true) continue;
+      if (at) { meta.startedAt ??= at; meta.endedAt = at; }
+      meta.sessionId ??= str(record['sessionId']) ?? null;
+      meta.cwd ??= str(record['cwd']) ?? null;
+      meta.branch = str(record['gitBranch']) ?? meta.branch;
+      const body = asRecord(record['message']);
+      if (record['type'] === 'assistant' && body) {
+        const output = asRecord(body['usage'])?.['output_tokens'];
+        if (typeof output === 'number' && output > 0) {
+          // Only a response a model wrote names the session's model: the harness writes its own notices as assistant records too.
+          meta.model = str(body['model']) ?? meta.model;
+          claudeOutput.set(str(body['id']) ?? str(record['uuid']) ?? String(claudeOutput.size), output);
+        }
+      }
+      if (record['isMeta'] === true) continue;
+      const content = body?.['content'];
       if (record['type'] === 'user') {
         if (typeof content === 'string') { if (content.trim()) user(content, at); continue; }
         if (!Array.isArray(content)) continue;
@@ -274,22 +312,37 @@ export async function readSession(provider: ProviderId, file: string): Promise<M
       for (const block of content) {
         const b = asRecord(block);
         if (!b) continue;
-        if (b['type'] === 'text' && str(b['text'])?.trim()) assistant(at).parts.push({ type: 'text', text: clip(str(b['text'])!, TEXT_CHARS) });
+        if (b['type'] === 'text' && str(b['text'])?.trim()) assistant(at).parts.push({ type: 'text', text: clip(str(b['text'])!, TEXT_CHARS), ...(at ? { at } : {}) });
         else if (b['type'] === 'thinking' && str(b['thinking'])?.trim()) assistant(at).parts.push({ type: 'reasoning', text: clip(str(b['thinking'])!, TEXT_CHARS) });
         else if (b['type'] === 'tool_use') addTool(str(b['id']) ?? '', str(b['name']) ?? 'tool', b['input'], at);
       }
       continue;
     }
 
-    if (record['type'] !== 'response_item') continue;
     const p = asRecord(record['payload']);
     if (!p) continue;
+    if (record['type'] === 'session_meta') {
+      meta.sessionId ??= str(p['id']) ?? null;
+      meta.cwd ??= str(p['cwd']) ?? null;
+      const git = asRecord(p['git']);
+      meta.branch ??= str(git?.['branch']) ?? null;
+      meta.repositoryUrl ??= str(git?.['repository_url']) ?? null;
+      meta.startedAt ??= str(p['timestamp']) ?? at ?? null;
+    } else if (record['type'] === 'turn_context') {
+      meta.model = str(p['model']) ?? meta.model;
+    } else if (record['type'] === 'event_msg' && p['type'] === 'token_count') {
+      // The count is the session's running total.
+      const total = asRecord(asRecord(p['info'])?.['total_token_usage'])?.['output_tokens'];
+      if (typeof total === 'number') meta.outputTokens = total;
+    }
+    if (record['type'] !== 'response_item') continue;
+    if (at) { meta.startedAt ??= at; meta.endedAt = at; }
     switch (p['type']) {
       case 'message': {
         const text = codexText(p['content']);
         if (!text.trim()) break;
         if (p['role'] === 'user') { if (!isInjected(text)) user(text, at); } else if (p['role'] === 'assistant') {
-          assistant(at).parts.push({ type: 'text', text: clip(text, TEXT_CHARS) });
+          assistant(at).parts.push({ type: 'text', text: clip(text, TEXT_CHARS), ...(at ? { at } : {}) });
         }
         break;
       }
@@ -320,5 +373,6 @@ export async function readSession(provider: ProviderId, file: string): Promise<M
       }
     }
   }
-  return messages;
+  for (const output of claudeOutput.values()) meta.outputTokens += output;
+  return { messages, meta };
 }
