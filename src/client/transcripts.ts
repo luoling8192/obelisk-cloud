@@ -19,7 +19,8 @@ export interface SessionSummary {
   sourceId: string;
   provider: ProviderId;
   path: string;
-  title: string;
+  /** The first typed person message, or null when none is in reach (a harness wrapper, an injected turn). */
+  title: string | null;
   cwd: string | null;
   startedAt: string | null;
   updatedAt: string;
@@ -195,7 +196,7 @@ export async function listSessions(
       const found = await probe(provider, absolute);
       const summary: SessionSummary | null = found.hasMessages ? {
         key, sourceId: source.id, provider, path,
-        title: found.title ?? '(no message text)',
+        title: found.title,
         cwd: found.cwd, startedAt: found.startedAt, updatedAt: new Date(stat.mtimeMs).toISOString(), size: stat.size,
       } : null;
       cache.set(key, { size: stat.size, mtimeMs: stat.mtimeMs, summary });
